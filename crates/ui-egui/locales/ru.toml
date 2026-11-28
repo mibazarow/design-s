@@ -1835,6 +1835,9 @@ name = "Русский"
 "Agent provider" = "Провайдер агента"
 "Ask for a design task. Edits go through the same commands as the menus and can be undone." = "Попросите дизайн-задачу. Правки идут через те же команды, что и в меню, и их можно отменить."
 
+"Working…" = "Работаю…"
+"Thinking…" = "Думаю…"
+
 [commands]
 "align.bottom" = "Выровнять по нижнему краю"
 "align.hcenter" = "Выровнять центры по горизонтали"

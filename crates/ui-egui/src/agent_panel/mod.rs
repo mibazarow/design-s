@@ -50,10 +50,27 @@ struct ToolRequest {
 
 enum UiEvent {
     Text(String),
-    ToolCall { name: String, args: Value },
-    ToolResult { name: String, ok: bool, text: String },
-    CostApproval { cost: f64 },
-    Done { outcome: RunOutcome, added: Vec<Message>, cost: f64, steps: usize, tokens: u64 },
+    /// The provider started a reasoning stream: say so instead of looking frozen.
+    Reasoning,
+    ToolCall {
+        name: String,
+        args: Value,
+    },
+    ToolResult {
+        name: String,
+        ok: bool,
+        text: String,
+    },
+    CostApproval {
+        cost: f64,
+    },
+    Done {
+        outcome: RunOutcome,
+        added: Vec<Message>,
+        cost: f64,
+        steps: usize,
+        tokens: u64,
+    },
 }
 
 /// What the panel keeps between frames.
@@ -189,7 +206,7 @@ struct TeeProvider<'a> {
 
 impl Provider for TeeProvider<'_> {
     fn stream(&self, request: &figcraft_agent::provider::ChatRequest, sink: &mut dyn EventSink) -> Result<(), ProviderError> {
-        let mut tee = TeeSink { inner: sink, tx: self.tx.clone() };
+        let mut tee = TeeSink { inner: sink, tx: self.tx.clone(), thinking: false };
         self.inner.stream(request, &mut tee)
     }
 }
@@ -197,12 +214,20 @@ impl Provider for TeeProvider<'_> {
 struct TeeSink<'a> {
     inner: &'a mut dyn EventSink,
     tx: mpsc::Sender<UiEvent>,
+    thinking: bool,
 }
 
 impl EventSink for TeeSink<'_> {
     fn event(&mut self, event: StreamEvent) -> bool {
-        if let StreamEvent::Text(text) = &event {
-            let _ = self.tx.send(UiEvent::Text(text.clone()));
+        match &event {
+            StreamEvent::Text(text) => {
+                let _ = self.tx.send(UiEvent::Text(text.clone()));
+            }
+            StreamEvent::Reasoning(_) if !self.thinking => {
+                self.thinking = true;
+                let _ = self.tx.send(UiEvent::Reasoning);
+            }
+            _ => {}
         }
         self.inner.event(event)
     }
@@ -352,8 +377,16 @@ fn drain_events(app: &mut FigApp) {
 
 fn on_event(app: &mut FigApp, event: UiEvent) {
     match event {
+        UiEvent::Reasoning => {
+            if app.agent.running {
+                app.agent.status = tr("Thinking…").to_string();
+            }
+        }
         UiEvent::Text(text) => {
             let rt = &mut app.agent;
+            if rt.running && rt.status == tr("Thinking…") {
+                rt.status = tr("Working…").to_string();
+            }
             if !rt.after_tool
                 && let Some(last) = rt.lines.last_mut()
                 && last.role == "assistant"
@@ -563,7 +596,7 @@ fn start_run(app: &mut FigApp, ctx: &egui::Context) {
     rt.services.renderer = Some(Box::new(figcraft_agent::render::render_png));
     rt.running = true;
     rt.after_tool = false;
-    rt.status = "Working…".into();
+    rt.status = tr("Working…").to_string();
     rt.lines.clear();
     rt.prompt.clear();
     let shown_prompt = if prompt.is_empty() { tr("Attachments").to_string() } else { prompt.clone() };
