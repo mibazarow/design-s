@@ -645,3 +645,5 @@ tool-call → реальное изменение документа через 
   - лимит шагов 60 в приложении и CLI.
   - `GET /models` читает `architecture.input_modalities`; диалог сам ставит «Model accepts images».
   - профиль пользователя переключён на `supports_vision: true` (модель принимает image).
+- Сборка `de93903` проверена (`verify.sh`), установлена universal-версией и запущена; открыт реальный
+  макет `plan/sample/coffee-real.figcraft`. У профиля пользователя включено зрение.
