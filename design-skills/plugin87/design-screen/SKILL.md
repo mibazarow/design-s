@@ -91,8 +91,9 @@ Rules while building:
 - Use auto layout (`props: {"layout": "vertical"}` on containers) and an 8 px rhythm: 8, 16, 24,
   32, 48, 64. Generous space between sections.
 - Every text layer gets a named style or explicit size, weight, line height and fill.
-- Repeated elements (cards, nav items, buttons) become components with variants; do not hand-copy
-  six nearly identical frames.
+- If an element truly repeats, make it a component; a single button or card on a one-off screen is
+  styled directly. Do not turn the screen into a component-library exercise before it is finished.
+  If you convert a layer, place its instance back in the layout in the same batch.
 - Name every meaningful layer in the user's language: "Hero / headline", "Plan / price". Leave no
   "Frame 427" or "Rectangle 18" that a person would have to decode.
 - Realistic copy in the user's language. No lorem ipsum, no "Your headline here".
@@ -103,12 +104,14 @@ Rules while building:
 
 The app's gate is a screenshot plus `design_audit`, not a node script.
 
-1. Run `design_audit`. Fix the unambiguous findings with `design_fix`; report the rest.
-2. If the model accepts images, take a `screenshot` of each frame and look at it: overlap, clipped
+1. Do this as soon as the sections exist, before any polish: if the screenshot shows overlap or
+   clipping, fix it before component or style cleanup.
+2. Run `design_audit`. Fix the unambiguous findings with `design_fix`; report the rest.
+3. If the model accepts images, take a `screenshot` of each frame and look at it: overlap, clipped
    text, misalignment, cramped spacing, contrast, the one thing that should lead.
-3. If it does not accept images, inspect the layers and the audit output and say plainly that you
+4. If it does not accept images, inspect the layers and the audit output and say plainly that you
    could not see the picture.
-4. Re-check after every fix. Never claim a contrast ratio or a pass you did not observe.
+5. Re-check after every fix. Never claim a contrast ratio or a pass you did not observe.
 
 ## Critique before finishing
 

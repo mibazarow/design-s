@@ -555,7 +555,7 @@ fn start_run(app: &mut FigApp, ctx: &egui::Context) {
         let config = RunConfig {
             model: worker_profile.default_model.clone(),
             temperature: worker_profile.temperature,
-            max_steps: 40,
+            max_steps: 60,
             cost_warning_usd: 1.0,
             vision: worker_profile.supports_vision,
             input_usd_per_mtok: worker_profile.input_usd_per_mtok,

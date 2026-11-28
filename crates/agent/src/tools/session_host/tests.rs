@@ -159,6 +159,24 @@ fn a_model_line_height_multiplier_becomes_a_percentage() {
     let style = host.session().doc().expect("a document").node(id).expect("the node").kind.text().expect("text").style.clone();
     assert_eq!(style.line_height, figcraft_doc::LineHeight::Percent(120.0));
     assert_eq!(style.letter_spacing, figcraft_doc::LetterSpacing::Percent(-2.0));
+    for size in [2.0, -2.0] {
+        let created =
+            host.call("create_node", &json!({"type": "text", "x": 0, "y": 0, "text": "Hello", "props": {"fontSize": 22, "letterSpacing": size}}));
+        assert!(created.ok, "{}", created.to_text());
+        let id = created.data["node"]["id"].as_u64().and_then(|id| id_of(&json!(id))).expect("an id");
+        let style = host.session().doc().expect("a document").node(id).expect("the node").kind.text().expect("text").style.clone();
+        assert_eq!(style.letter_spacing, figcraft_doc::LetterSpacing::Pixels(size), "tracking {size} is pixels");
+    }
+}
+
+#[test]
+fn a_gradient_with_colour_string_stops_is_accepted() {
+    let mut host = SessionHost::new(Session::new());
+    let created = host.call(
+        "create_node",
+        &json!({"type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 100, "props": {"fills": [{"type": "radialGradient", "stops": ["#2B211A", "#14100D00"]}]}}),
+    );
+    assert!(created.ok, "{}", created.to_text());
 }
 
 #[test]

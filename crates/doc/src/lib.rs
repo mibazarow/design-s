@@ -1090,7 +1090,12 @@ impl Document {
     }
 
     pub fn style(&self, id: &str) -> Option<&Style> {
-        self.styles.iter().find(|s| s.id == id || s.name == id)
+        if let Some(style) = self.styles.iter().find(|s| s.id == id || s.name == id) {
+            return Some(style);
+        }
+        // "Display / 96" and "Display/96" are the same style: models and people differ on spacing.
+        let wanted = style_name_key(id);
+        self.styles.iter().find(|s| style_name_key(&s.name) == wanted)
     }
 
     /// The effective variable modes for a node: the ones it sets over [`Self::inherited_modes`].
@@ -1388,3 +1393,8 @@ mod vector_regions_tests;
 mod width_sides_tests;
 #[cfg(test)]
 mod width_tests;
+
+/// Style names compare regardless of spaces around their `/` separators.
+fn style_name_key(name: &str) -> String {
+    name.split('/').map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("/")
+}

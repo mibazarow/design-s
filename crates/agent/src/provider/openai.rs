@@ -155,6 +155,8 @@ pub struct ModelInfo {
     pub id: String,
     /// The context window the endpoint reported, when it reports one.
     pub context_window: Option<u64>,
+    /// Whether the model accepts image input, when the endpoint says so.
+    pub supports_vision: Option<bool>,
 }
 
 /// Lists the endpoint's models (`GET {base}/models`). Local providers are allowed: this is the
@@ -183,12 +185,28 @@ pub fn list_models(base_url: &str, api_key: &Secret) -> Result<Vec<ModelInfo>, P
         .iter()
         .filter_map(|item| {
             let id = item.get("id").and_then(Value::as_str)?;
-            Some(ModelInfo { id: id.to_string(), context_window: context_window_of(item) })
+            Some(ModelInfo { id: id.to_string(), context_window: context_window_of(item), supports_vision: supports_vision_of(item) })
         })
         .collect();
     models.sort_by(|a, b| a.id.cmp(&b.id));
     models.dedup_by(|a, b| a.id == b.id);
     Ok(models)
+}
+
+/// Whether a model entry says it takes images: architecture modalities first, then the flat flags
+/// some gateways use.
+fn supports_vision_of(item: &Value) -> Option<bool> {
+    if let Some(modalities) = item.pointer("/architecture/input_modalities").or_else(|| item.get("input_modalities"))
+        && let Some(items) = modalities.as_array()
+    {
+        return Some(items.iter().any(|m| m.as_str().is_some_and(|s| s.eq_ignore_ascii_case("image"))));
+    }
+    for key in ["supports_vision", "vision"] {
+        if let Some(value) = item.get(key).and_then(Value::as_bool) {
+            return Some(value);
+        }
+    }
+    item.get("capabilities").and_then(Value::as_array).map(|items| items.iter().any(|m| m.as_str().is_some_and(|s| s.eq_ignore_ascii_case("vision"))))
 }
 
 /// The context window a provider's model entry reports, across the shapes in use.
@@ -282,7 +300,7 @@ mod tests {
     fn models_and_context_windows_are_read() {
         use std::io::{Read as _, Write as _};
         use std::net::TcpListener;
-        let body = r#"{"data":[{"id":"b-model","context_length":200000},{"id":"a-model","meta":{"n_ctx_train":131072}},{"id":"c-model"}]}"#;
+        let body = r#"{"data":[{"id":"b-model","context_length":200000,"supports_vision":true},{"id":"a-model","meta":{"n_ctx_train":131072},"architecture":{"input_modalities":["text","image"]}},{"id":"c-model","architecture":{"input_modalities":["text"]}}]}"#;
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let body = body.to_string();
@@ -302,6 +320,9 @@ mod tests {
         assert_eq!(models[0].context_window, Some(131_072), "meta.n_ctx_train");
         assert_eq!(models[1].context_window, Some(200_000), "context_length");
         assert_eq!(models[2].context_window, None);
+        assert_eq!(models[0].supports_vision, Some(true), "architecture modalities");
+        assert_eq!(models[1].supports_vision, Some(true), "supports_vision flag");
+        assert_eq!(models[2].supports_vision, Some(false), "text only");
     }
 
     #[test]

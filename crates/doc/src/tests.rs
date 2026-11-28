@@ -6,6 +6,20 @@ fn page(doc: &Document) -> NodeId {
 }
 
 #[test]
+fn a_style_name_matches_with_or_without_spaces_around_slashes() {
+    let mut d = Document::new("x");
+    d.styles.push(Style {
+        id: "S:1".into(),
+        name: "Display / 96".into(),
+        description: String::new(),
+        kind: StyleKind::Paint { paints: Vec::new() },
+        bound: Default::default(),
+    });
+    assert_eq!(d.style("Display/96").map(|s| s.id.as_str()), Some("S:1"));
+    assert_eq!(d.style("Display / 96").map(|s| s.id.as_str()), Some("S:1"));
+}
+
+#[test]
 fn new_document_has_one_page() {
     let d = Document::new("x");
     assert_eq!(d.pages.len(), 1);

@@ -4,7 +4,7 @@
 //! conversation, Stop and cost display.
 
 use egui::{Context, RichText};
-use figcraft_agent::provider::{Profile, Secret};
+use figcraft_agent::provider::{ModelInfo, Profile, Secret};
 use figcraft_agent::settings::AgentSettings;
 
 use crate::FigApp;
@@ -22,7 +22,7 @@ struct State {
     input_price: String,
     output_price: String,
     status: String,
-    models: Vec<(String, Option<u64>)>,
+    models: Vec<ModelInfo>,
     context_note: String,
 }
 
@@ -101,15 +101,18 @@ pub fn show(app: &mut FigApp, ctx: &Context) {
             egui::ComboBox::from_id_salt("agent_model_list")
                 .selected_text(if selected.is_empty() { "Choose a model" } else { selected.as_str() })
                 .show_ui(ui, |ui| {
-                    for (id, window) in &state.models {
-                        if ui.selectable_label(selected == *id, id).clicked() {
-                            chosen = Some((id.clone(), *window));
+                    for info in &state.models {
+                        if ui.selectable_label(selected == info.id, &info.id).clicked() {
+                            chosen = Some(info.clone());
                         }
                     }
                 });
-            if let Some((id, window)) = chosen {
-                state.model = id;
-                apply_context(&mut state, window);
+            if let Some(info) = chosen {
+                state.model = info.id;
+                apply_context(&mut state, info.context_window);
+                if let Some(vision) = info.supports_vision {
+                    state.vision = vision;
+                }
             }
         }
         if !state.context_note.is_empty() {
@@ -159,7 +162,13 @@ fn refresh_models(state: &mut State) {
     match figcraft_agent::provider::list_models(state.base_url.trim(), &Secret::new(state.key.trim())) {
         Ok(models) => {
             let count = models.len();
-            state.models = models.into_iter().map(|m| (m.id, m.context_window)).collect();
+            if let Some(selected) = models.iter().find(|m| m.id == state.model) {
+                apply_context(state, selected.context_window);
+                if let Some(vision) = selected.supports_vision {
+                    state.vision = vision;
+                }
+            }
+            state.models = models;
             state.status = if count == 0 { "The endpoint listed no models".into() } else { format!("{count} models") };
         }
         Err(error) => state.status = format!("Could not list models: {error}"),

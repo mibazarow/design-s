@@ -194,7 +194,7 @@ pub(super) fn ids_of(value: Option<&Value>) -> Option<Vec<NodeId>> {
 }
 
 pub(super) fn normalize_props(props: &mut Map<String, Value>) {
-    for key in ["fill", "stroke", "background"] {
+    for key in ["fill", "stroke", "background", "fills", "strokes"] {
         if let Some(value) = props.get_mut(key) {
             figcraft_engine::params::normalize_paint(value);
         }
@@ -203,16 +203,17 @@ pub(super) fn normalize_props(props: &mut Map<String, Value>) {
     // stack every line on top of the last. The engine's bare number is pixels, so a plausible
     // multiplier becomes a percent here.
     if let Some(value) = props.get_mut("lineHeight") {
-        multiplier_or_pixels(value, 100.0);
+        multiplier_or_pixels(value, 100.0, 5.0);
     }
-    // Tracking has the same trap: -0.02 is an em-style value, -2 is pixels.
+    // Tracking is only an em-style multiplier below 1: -0.02 is -2%, while -2 and 2 are pixels
+    // that designers actually use.
     if let Some(value) = props.get_mut("letterSpacing") {
-        multiplier_or_pixels(value, 100.0);
+        multiplier_or_pixels(value, 100.0, 1.0);
     }
 }
 
-/// A bare number in `(0, 5]` becomes `n * factor` percent; anything else is left untouched.
-fn multiplier_or_pixels(value: &mut Value, factor: f64) {
+/// A bare non-zero number up to `max` becomes `n * factor` percent; anything else is left alone.
+fn multiplier_or_pixels(value: &mut Value, factor: f64, max: f64) {
     let number = match value {
         Value::Number(_) => value.as_f64(),
         Value::String(text) if !text.trim().ends_with('%') => text.trim().parse::<f64>().ok(),
@@ -220,7 +221,7 @@ fn multiplier_or_pixels(value: &mut Value, factor: f64) {
     };
     if let Some(n) = number
         && n.abs() > 0.0
-        && n.abs() <= 5.0
+        && n.abs() <= max
     {
         *value = Value::String(format!("{}%", n * factor));
     }

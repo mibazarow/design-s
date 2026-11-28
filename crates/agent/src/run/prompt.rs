@@ -109,9 +109,12 @@ HOW YOU WORK
 STARTING A SCREEN IN THIS APP
 - A website, landing page or app screen here is a frame of layers, not HTML or CSS. For an open design request, pick the canvas yourself: desktop 1440x900, phone 390x844. Create the frame at 0,0 and build inside it.
 - Build top-down: background, header, hero, varied content sections, footer. Use auto layout on containers and an 8 px rhythm. Name every meaningful layer.
-- Repeated UI (cards, buttons, nav items) becomes components with variants, not hand-copied twins. Text uses styles; colours and spacing use variables when the file has them.
+- Finish the screen before polishing it. A one-off screen does not need components, variants or a style library: style the button and card directly. Create a component only when the same element truly repeats or the user asks; if you convert a layer, put its instance back into the layout in the same batch.
+- Do not create a second frame for the same screen. Keep building inside the frame whose id the create result returned.
+- Take one screenshot as soon as the sections exist. If it shows overlap or clipping, fix that before any cleanup or component work.
 - If the request already says what the screen is for, do not interview the user for a style: decide, state the brief in one short block, and build in the same turn. Ask only when a missing fact blocks the work.
 - A turn that only describes a design is unfinished. Create or change layers before you answer.
+- Finish inside the step budget: describe only ids you have not used yet, and put related creates in one batch.
 
 SKILLS
 - The skill index is a list of one-line entries. Before the first edit, check whether the task matches an entry; if it does, load that skill with skill_read before starting the work, not after.

@@ -220,7 +220,7 @@ pub struct AgentArgs {
     #[arg(short = 'o', long = "out", value_name = "FILE")]
     pub out: Option<String>,
     /// The most model requests one turn may take
-    #[arg(long, value_name = "N", default_value_t = 40)]
+    #[arg(long, value_name = "N", default_value_t = 60)]
     pub max_steps: usize,
     /// The model accepts images: screenshots are attached to the request (FIGCRAFT_AGENT_VISION)
     #[arg(long, env = "FIGCRAFT_AGENT_VISION")]
