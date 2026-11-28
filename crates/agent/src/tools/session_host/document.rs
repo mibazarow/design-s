@@ -9,6 +9,13 @@ use crate::tools::ToolEnvelope;
 
 use super::{SessionHost, id_of, ids_of, missing, normalize_props};
 
+/// A command step's `props` get the same model-friendly normalisation as the typed tools.
+fn normalize_command_props(params: &mut Value) {
+    if let Some(Value::Object(props)) = params.get_mut("props") {
+        normalize_props(props);
+    }
+}
+
 impl SessionHost {
     pub(super) fn inspect_document(&mut self, args: &Value) -> ToolEnvelope {
         if let Some(find) = args.get("find") {
@@ -164,11 +171,12 @@ impl SessionHost {
             let Some(id) = step.get("command").and_then(Value::as_str) else {
                 return ToolEnvelope::err("invalid_params", format!("step {index}: `command` must be a string"));
             };
-            let params = match step.get("params") {
+            let mut params = match step.get("params") {
                 None | Some(Value::Null) => json!({}),
                 Some(value @ Value::Object(_)) => value.clone(),
                 Some(_) => return ToolEnvelope::err("invalid_params", format!("step {index} ({id}): `params` must be an object")),
             };
+            normalize_command_props(&mut params);
             let mut entry = json!({"command": id, "params": params});
             if let (Some(label), Some(object)) = (step.get("as"), entry.as_object_mut()) {
                 object.insert("as".to_string(), label.clone());
@@ -187,7 +195,8 @@ impl SessionHost {
         let Some(id) = args.get("id").and_then(Value::as_str) else {
             return missing("id");
         };
-        let params = args.get("params").cloned().filter(|p| p.is_object()).unwrap_or_else(|| json!({}));
+        let mut params = args.get("params").cloned().filter(|p| p.is_object()).unwrap_or_else(|| json!({}));
+        normalize_command_props(&mut params);
         self.run(id, &params)
     }
 

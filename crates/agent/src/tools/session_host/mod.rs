@@ -199,6 +199,31 @@ pub(super) fn normalize_props(props: &mut Map<String, Value>) {
             figcraft_engine::params::normalize_paint(value);
         }
     }
+    // Models write line height as a multiplier (1.2) far more often than as 1.2 px, which would
+    // stack every line on top of the last. The engine's bare number is pixels, so a plausible
+    // multiplier becomes a percent here.
+    if let Some(value) = props.get_mut("lineHeight") {
+        multiplier_or_pixels(value, 100.0);
+    }
+    // Tracking has the same trap: -0.02 is an em-style value, -2 is pixels.
+    if let Some(value) = props.get_mut("letterSpacing") {
+        multiplier_or_pixels(value, 100.0);
+    }
+}
+
+/// A bare number in `(0, 5]` becomes `n * factor` percent; anything else is left untouched.
+fn multiplier_or_pixels(value: &mut Value, factor: f64) {
+    let number = match value {
+        Value::Number(_) => value.as_f64(),
+        Value::String(text) if !text.trim().ends_with('%') => text.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    if let Some(n) = number
+        && n.abs() > 0.0
+        && n.abs() <= 5.0
+    {
+        *value = Value::String(format!("{}%", n * factor));
+    }
 }
 
 pub(super) fn missing(what: &str) -> ToolEnvelope {

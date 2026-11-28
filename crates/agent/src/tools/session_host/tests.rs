@@ -148,6 +148,34 @@ fn clipboard_without_a_host_implementation_says_so() {
 }
 
 #[test]
+fn a_model_line_height_multiplier_becomes_a_percentage() {
+    let mut host = SessionHost::new(Session::new());
+    let created = host.call(
+        "create_node",
+        &json!({"type": "text", "x": 0, "y": 0, "text": "Hello", "props": {"fontSize": 20, "lineHeight": 1.2, "letterSpacing": -0.02}}),
+    );
+    assert!(created.ok, "{}", created.to_text());
+    let id = created.data["node"]["id"].as_u64().and_then(|id| id_of(&json!(id))).expect("an id");
+    let style = host.session().doc().expect("a document").node(id).expect("the node").kind.text().expect("text").style.clone();
+    assert_eq!(style.line_height, figcraft_doc::LineHeight::Percent(120.0));
+    assert_eq!(style.letter_spacing, figcraft_doc::LetterSpacing::Percent(-2.0));
+}
+
+#[test]
+fn a_batch_and_run_command_normalise_line_height_too() {
+    let mut host = SessionHost::new(Session::new());
+    let batch = host
+        .call("batch", &json!({"commands": [{"command": "node.create", "params": {"type": "text", "text": "One", "props": {"lineHeight": 1.5}}}]}));
+    assert!(batch.ok, "{}", batch.to_text());
+    let via_command =
+        host.call("run_command", &json!({"id": "node.create", "params": {"type": "text", "text": "Two", "props": {"lineHeight": 1.5}}}));
+    assert!(via_command.ok, "{}", via_command.to_text());
+    let doc = host.session().doc().expect("a document");
+    let lines: Vec<_> = doc.ids().filter_map(|id| doc.node(id)).filter_map(|node| node.kind.text().map(|text| text.style.line_height)).collect();
+    assert_eq!(lines, vec![figcraft_doc::LineHeight::Percent(150.0), figcraft_doc::LineHeight::Percent(150.0)]);
+}
+
+#[test]
 fn a_file_write_needs_a_path_and_confirmation() {
     let mut host = SessionHost::new(Session::new());
     let no_confirm = host.call("save_file", &json!({"path": "/tmp/x.figcraft"}));
