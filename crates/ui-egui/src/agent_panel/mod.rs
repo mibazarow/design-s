@@ -249,33 +249,12 @@ impl EventSink for TeeSink<'_> {
     }
 }
 
-/// The agent as the right panel's tab (R22). The floating window is the expanded form.
-pub(crate) fn panel(app: &mut FigApp, ui: &mut egui::Ui) {
-    if !app.agent.provider_loaded {
-        load_provider(app);
-    }
-    drain_tools(app);
-    drain_events(app);
-    if app.agent.pending_tool.is_some() {
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
-    }
-    refresh_history_offer(app);
-    let actions = window::window_content(app, ui);
-    handle_actions(app, actions, ui.ctx());
-}
-
-/// The tab is the default home of the agent; the floating window is its expanded form.
-pub(crate) fn open_tab(app: &mut FigApp) {
-    app.agent.open = false;
-    app.ui.right_tab = crate::RightTab::Agent;
-    app.ui.right_width = app.ui.right_width.max(440.0);
+/// Opens the movable agent window; the right panel keeps only the green button.
+pub(crate) fn open_window(app: &mut FigApp) {
+    app.agent.open = true;
 }
 
 pub fn show(app: &mut FigApp, ctx: &egui::Context) {
-    // The right tab owns the agent; do not draw the floating form beside it.
-    if app.ui.right_tab == crate::RightTab::Agent {
-        return;
-    }
     // A run outlives its window: keep answering its tool calls while it is closed, or the worker
     // would wait for the UI and the queued calls would land after the turn ended.
     if !app.agent.open && !app.agent.running {
@@ -301,6 +280,7 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context) {
     egui::Window::new(tr("Agent"))
         .id(egui::Id::unique("agent_window"))
         .open(&mut window_open)
+        .movable(true)
         .resizable(true)
         .default_size(egui::vec2(560.0, 460.0))
         .default_pos(default_pos)
@@ -344,10 +324,6 @@ fn handle_actions(app: &mut FigApp, actions: WindowActions, ctx: &egui::Context)
         for _ in 0..actions.undo {
             let _ = app.run("edit.undo", serde_json::json!({}));
         }
-    }
-    if actions.expand {
-        app.agent.open = true;
-        app.ui.right_tab = crate::RightTab::Design;
     }
     if actions.run {
         start_run(app, ctx);

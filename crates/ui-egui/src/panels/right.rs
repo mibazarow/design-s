@@ -133,21 +133,13 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
     let agent = Rect::from_min_size(pos2(top.min.x + 8.0, top.center().y - 13.0), vec2(88.0, 26.0));
     let agent_resp = ui.interact(agent, ui.scope_id().with("agent_open"), Sense::click()).tip(tr("Open the agent"));
     a11y::button(&agent_resp, tr("Agent"));
-    let agent_active = app.ui.right_tab == RightTab::Agent;
-    if agent_active || agent_resp.hovered() {
-        ui.painter().rect_filled(agent, CornerRadius::same(5), t.hover);
-    }
+    let fill = if agent_resp.hovered() { t.accent_hover } else { t.accent };
+    ui.painter().rect_filled(agent, CornerRadius::same(5), fill);
     let icon_rect = Rect::from_center_size(pos2(agent.min.x + 15.0, agent.center().y), vec2(14.0, 14.0));
-    icons::paint(ui.painter(), icon_rect, Icon::Comment, if agent_active { t.accent_text } else { t.icon });
-    ui.painter().text(
-        pos2(agent.min.x + 28.0, agent.center().y),
-        Align2::LEFT_CENTER,
-        tr("Agent"),
-        semibold(12.0),
-        if agent_active { t.accent_text } else { t.text },
-    );
+    icons::paint(ui.painter(), icon_rect, Icon::Comment, t.accent_on);
+    ui.painter().text(pos2(agent.min.x + 28.0, agent.center().y), Align2::LEFT_CENTER, tr("Agent"), semibold(12.0), t.accent_on);
     if agent_resp.clicked() {
-        crate::agent_panel::open_tab(app);
+        crate::agent_panel::open_window(app);
     }
     // Play presents; its chevron opens the play menu (present, or preview in a pane).
     let play = Rect::from_min_size(pos2(top.max.x - 14.0 - 42.0, top.center().y - 14.0), vec2(42.0, 28.0));
@@ -181,7 +173,7 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
     let (tabs, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
     ui.painter().line_segment([tabs.left_top(), tabs.right_top()], Stroke::new(1.0, t.border));
     let mut x = tabs.min.x + 8.0;
-    for (tab, label) in [(RightTab::Design, tr("Design")), (RightTab::Prototype, tr("Prototype")), (RightTab::Agent, tr("Agent"))] {
+    for (tab, label) in [(RightTab::Design, tr("Design")), (RightTab::Prototype, tr("Prototype"))] {
         let galley = ui.painter().layout_no_wrap(label.into(), semibold(11.0), t.text);
         let r = Rect::from_min_size(pos2(x, tabs.center().y - 12.0), vec2(galley.size().x + 16.0, 24.0));
         let resp = ui.interact(r, ui.scope_id().with(("rtab", label)), Sense::click());
@@ -192,13 +184,10 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
         }
         ui.painter().galley(pos2(r.min.x + 8.0, r.center().y - galley.size().y / 2.0), galley, if active { t.text } else { t.text_secondary });
         if resp.clicked() {
-            if app.ui.right_tab != tab && tab != RightTab::Agent {
+            if app.ui.right_tab != tab {
                 crate::proto_panel::open_editor(ui.ctx(), None);
             }
             app.ui.right_tab = tab;
-            if tab == RightTab::Agent {
-                app.ui.right_width = app.ui.right_width.max(440.0);
-            }
         }
         x = r.max.x + 2.0;
     }
@@ -253,13 +242,6 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
         }
     });
     ui.painter().line_segment([tabs.left_bottom(), tabs.right_bottom()], Stroke::new(1.0, t.border));
-    if app.ui.right_tab == RightTab::Agent {
-        // The agent draws its own scrolling transcript; a second scroll area would fight it.
-        crate::agent_panel::panel(app, ui);
-        ui.add_space(80.0);
-        a11y::scroll_focus(&mut app.ui.nav, ui);
-        return;
-    }
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
         if app.session.tool.tool == figcraft_engine::ToolId::Comment {
@@ -273,7 +255,6 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
             RightTab::Design => design(app, ui),
             RightTab::Prototype => crate::proto_panel::prototype(app, ui),
             RightTab::Inspect => inspect(app, ui),
-            RightTab::Agent => {}
         }
         ui.add_space(80.0);
         a11y::scroll_focus(&mut app.ui.nav, ui);

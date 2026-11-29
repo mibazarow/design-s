@@ -246,7 +246,7 @@ pub fn show(app: &mut FigApp, ctx: &Context) {
             ui.set_width(360.0);
             ui.horizontal(|ui| {
                 if ui.button("Agent panel").clicked() {
-                    crate::agent_panel::open_tab(app);
+                    crate::agent_panel::open_window(app);
                 }
                 if ui.button("AI provider…").clicked() {
                     agent::open(ctx);

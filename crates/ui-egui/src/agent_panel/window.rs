@@ -20,7 +20,6 @@ pub(super) struct WindowActions {
     pub(super) allow_tool: bool,
     pub(super) allow_tool_always: bool,
     pub(super) deny_tool: bool,
-    pub(super) expand: bool,
 }
 
 pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActions {
@@ -37,11 +36,6 @@ pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActio
         }
         if rt.vision {
             ui.label(RichText::new(tr("vision")).small().weak());
-        }
-        let expand = ui.small_button("⤢");
-        a11y::named_button(&expand, tr("Expand the agent window"));
-        if expand.clicked() {
-            actions.expand = true;
         }
         let settings = ui.button(tr("Provider settings"));
         a11y::named_button(&settings, tr("Provider settings"));
