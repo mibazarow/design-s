@@ -17,7 +17,7 @@ pub struct AgentSettings {
     pub profiles: Profiles,
     /// Where the panel's transcript history lives, relative to the app's data folder.
     pub history_retention_days: u32,
-    /// Whether the panel shows the run journal (token counts and cost) inline.
+    /// Whether the panel shows the run journal (token counts) inline.
     pub show_journal: bool,
     /// Folders the user added to the agent's file access (R27), as absolute paths.
     pub file_roots: Vec<String>,

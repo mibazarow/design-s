@@ -1,7 +1,7 @@
 //! Provider settings for the agent: an OpenAI-compatible profile (R13).
 //!
 //! The window edits the active profile and saves it to `agent.json`; the agent panel owns the
-//! conversation, Stop and cost display.
+//! conversation and Stop.
 
 use egui::{Context, RichText};
 use figcraft_agent::provider::{ModelInfo, Profile, Secret};
@@ -22,9 +22,9 @@ struct State {
     key: String,
     window: u64,
     vision: bool,
-    input_price: String,
-    output_price: String,
     search_base: String,
+    file_roots: Vec<String>,
+    new_root: String,
     status: String,
     models: Vec<ModelInfo>,
     context_note: String,
@@ -43,9 +43,9 @@ impl Default for State {
             key: String::new(),
             window: 200_000,
             vision: false,
-            input_price: String::new(),
-            output_price: String::new(),
             search_base: String::new(),
+            file_roots: Vec::new(),
+            new_root: String::new(),
             status: String::new(),
             models: Vec::new(),
             context_note: String::new(),
@@ -77,6 +77,7 @@ pub fn show(app: &mut FigApp, ctx: &Context) {
         if let Some(dir) = app.services.config_dir() {
             let settings = AgentSettings::load_from(&AgentSettings::path_in(&dir));
             state.search_base = settings.search_base.clone().unwrap_or_default();
+            state.file_roots = settings.file_roots.clone();
             state.profiles = settings.profiles.list().to_vec();
             state.active = settings.profiles.active_index();
             if let Some(profile) = state.profiles.get(state.active).cloned() {
@@ -209,17 +210,36 @@ pub fn show(app: &mut FigApp, ctx: &Context) {
             ui.label(RichText::new(tr("Images are sent to the model only when this is on.")).small().weak());
         });
         ui.horizontal(|ui| {
-            ui.label(tr("US$ per million tokens"));
-            ui.add(egui::TextEdit::singleline(&mut state.input_price).desired_width(70.0).hint_text(tr("input")));
-            ui.add(egui::TextEdit::singleline(&mut state.output_price).desired_width(70.0).hint_text(tr("output")));
-            ui.label(RichText::new(tr("Optional: shows the turn's cost and enables the budget stop.")).small().weak());
-        });
-        ui.horizontal(|ui| {
             ui.label(tr("Search endpoint"));
             ui.add(egui::TextEdit::singleline(&mut state.search_base).desired_width(330.0).hint_text("https://searxng.example"));
             ui.label(
                 RichText::new(tr("Optional: a SearXNG-compatible endpoint for websearch; webfetch and the browser work without it.")).small().weak(),
             );
+        });
+        ui.separator();
+        ui.label(RichText::new(tr("Agent file folders")).strong());
+        ui.label(RichText::new(tr("The agent may read and write only in the document's folder and these folders.")).small().weak());
+        let mut remove = None;
+        for (index, root) in state.file_roots.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(root);
+                if ui.small_button(tr("Remove")).clicked() {
+                    remove = Some(index);
+                }
+            });
+        }
+        if let Some(index) = remove {
+            state.file_roots.remove(index);
+        }
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut state.new_root).desired_width(330.0).hint_text("/Users/you/Design"));
+            if ui.button(tr("Add folder")).clicked() {
+                let root = state.new_root.trim().to_string();
+                if !root.is_empty() && !state.file_roots.contains(&root) {
+                    state.file_roots.push(root);
+                    state.new_root.clear();
+                }
+            }
         });
         if ui.button("Save provider").clicked() {
             save(app, &mut state);
@@ -279,8 +299,6 @@ fn fill_from(state: &mut State, profile: &Profile) {
     state.key = profile.api_key.expose().to_string();
     state.window = profile.window();
     state.vision = profile.supports_vision;
-    state.input_price = profile.input_usd_per_mtok.map(|price| price.to_string()).unwrap_or_default();
-    state.output_price = profile.output_usd_per_mtok.map(|price| price.to_string()).unwrap_or_default();
     state.context_note = format!("Saved context window: {}", state.window);
     state.models.clear();
 }
@@ -306,21 +324,7 @@ fn draft_profile(state: &State) -> Result<Profile, String> {
     if !state.model.trim().is_empty() {
         profile.models = vec![state.model.trim().to_string()];
     }
-    profile.input_usd_per_mtok = parse_price(&state.input_price)?;
-    profile.output_usd_per_mtok = parse_price(&state.output_price)?;
     Ok(profile)
-}
-
-/// An optional non-negative price; empty means the profile has none.
-fn parse_price(text: &str) -> Result<Option<f64>, String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
-    match text.parse::<f64>() {
-        Ok(price) if price.is_finite() && price >= 0.0 => Ok(Some(price)),
-        _ => Err(format!("The price `{text}` is not a non-negative number.")),
-    }
 }
 
 fn save(app: &mut FigApp, state: &mut State) {
@@ -350,6 +354,7 @@ fn save(app: &mut FigApp, state: &mut State) {
     let mut settings = AgentSettings::load_from(&path);
     let search = state.search_base.trim();
     settings.search_base = (!search.is_empty()).then(|| search.to_string());
+    settings.file_roots = state.file_roots.clone();
     settings.profiles.set_all(list.clone(), state.active);
     state.profiles = list;
     state.status = match settings.save_to(&path) {

@@ -1,8 +1,8 @@
 //! The run journal (R4.4, R32).
 //!
 //! One line per model request: the token estimate against the provider's fact, the prefix
-//! fingerprint (so a changed prefix shows why the cache missed), block sizes and cost. Without
-//! these numbers, tuning compaction and budgets is guesswork.
+//! fingerprint (so a changed prefix shows why the cache missed) and block sizes. Without these
+//! numbers, tuning compaction and budgets is guesswork.
 
 use std::collections::BTreeMap;
 
@@ -19,7 +19,6 @@ pub struct JournalEntry {
     pub cache_hit: Option<bool>,
     /// Characters per context block.
     pub block_chars: BTreeMap<String, usize>,
-    pub cost_usd: Option<f64>,
 }
 
 impl JournalEntry {
@@ -32,7 +31,6 @@ impl JournalEntry {
             prefix_fingerprint: prefix_fingerprint.into(),
             cache_hit: None,
             block_chars: BTreeMap::new(),
-            cost_usd: None,
         }
     }
 
@@ -44,11 +42,6 @@ impl JournalEntry {
 
     pub fn with_block(mut self, name: impl Into<String>, chars: usize) -> Self {
         self.block_chars.insert(name.into(), chars);
-        self
-    }
-
-    pub fn with_cost(mut self, usd: f64) -> Self {
-        self.cost_usd = Some(usd);
         self
     }
 
@@ -89,10 +82,6 @@ impl RunJournal {
         self.entries.is_empty()
     }
 
-    pub fn total_cost(&self) -> f64 {
-        self.entries.iter().filter_map(|e| e.cost_usd).sum()
-    }
-
     pub fn last_mut(&mut self) -> Option<&mut JournalEntry> {
         self.entries.last_mut()
     }
@@ -112,14 +101,6 @@ mod tests {
         assert_eq!(fingerprint("abc"), fingerprint("abc"));
         assert_ne!(fingerprint("abc"), fingerprint("abd"));
         assert_eq!(fingerprint("abc").len(), 16);
-    }
-
-    #[test]
-    fn cost_is_summed() {
-        let mut journal = RunJournal::new();
-        journal.push(JournalEntry::new(1, 100, "x").with_cost(0.25));
-        journal.push(JournalEntry::new(2, 100, "x").with_cost(0.5));
-        assert!((journal.total_cost() - 0.75).abs() < f64::EPSILON);
     }
 
     #[test]

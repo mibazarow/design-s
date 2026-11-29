@@ -75,15 +75,10 @@ pub struct RunConfig {
     pub max_steps: usize,
     pub max_duration: Duration,
     pub stall_timeout: Duration,
-    pub cost_warning_usd: f64,
     pub loop_repeat_limit: usize,
     pub max_result_chars: usize,
     /// The profile's model accepts images: screenshot results travel as image parts (R15).
     pub vision: bool,
-    /// Price per million input tokens, when the user set one; cost stays 0 otherwise.
-    pub input_usd_per_mtok: Option<f64>,
-    /// Price per million output tokens, when the user set one.
-    pub output_usd_per_mtok: Option<f64>,
 }
 
 impl Default for RunConfig {
@@ -95,12 +90,9 @@ impl Default for RunConfig {
             max_steps: 200,
             max_duration: Duration::from_secs(30 * 60),
             stall_timeout: Duration::from_secs(10 * 60),
-            cost_warning_usd: 1.0,
             loop_repeat_limit: 3,
             max_result_chars: 30_000,
             vision: false,
-            input_usd_per_mtok: None,
-            output_usd_per_mtok: None,
         }
     }
 }
@@ -108,30 +100,12 @@ impl Default for RunConfig {
 /// How a turn ended.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunOutcome {
-    Done {
-        steps: usize,
-    },
-    Stopped {
-        steps: usize,
-    },
-    Failed {
-        steps: usize,
-        error: String,
-    },
-    StepFuse {
-        steps: usize,
-    },
-    TimeFuse {
-        steps: usize,
-    },
-    Stalled {
-        steps: usize,
-    },
-    /// The turn passed the cost threshold and needs the user's approval to continue (R32).
-    CostApproval {
-        steps: usize,
-        cost_usd: f64,
-    },
+    Done { steps: usize },
+    Stopped { steps: usize },
+    Failed { steps: usize, error: String },
+    StepFuse { steps: usize },
+    TimeFuse { steps: usize },
+    Stalled { steps: usize },
 }
 
 impl RunOutcome {
@@ -142,8 +116,7 @@ impl RunOutcome {
             | RunOutcome::Failed { steps, .. }
             | RunOutcome::StepFuse { steps }
             | RunOutcome::TimeFuse { steps }
-            | RunOutcome::Stalled { steps }
-            | RunOutcome::CostApproval { steps, .. } => *steps,
+            | RunOutcome::Stalled { steps } => *steps,
         }
     }
 
@@ -166,7 +139,6 @@ pub struct AgentLoop<'a> {
     stop: StopToken,
     interventions: InterventionQueue,
     journal: RunJournal,
-    cost_approved: bool,
     nudges: usize,
     recent: Vec<(String, String)>,
     /// A command that can change the document ran, and no screenshot has checked the result
@@ -178,8 +150,8 @@ pub struct AgentLoop<'a> {
     /// the model never looks at a picture of an older document. The note says whether it is the
     /// document or a web page.
     latest_image: Option<(Image, &'static str)>,
-    /// The last design-state block sent. Repeating an unchanged block costs tokens on every step;
-    /// the model already has it earlier in the transcript.
+    /// The last design-state block sent. Repeating an unchanged block wastes tokens on every
+    /// step; the model already has it earlier in the transcript.
     last_design_state: Option<String>,
 }
 
@@ -205,7 +177,6 @@ impl<'a> AgentLoop<'a> {
             stop: StopToken::new(),
             interventions: InterventionQueue::default(),
             journal: RunJournal::new(),
-            cost_approved: false,
             nudges: 0,
             recent: Vec::new(),
             mutated: false,
@@ -258,13 +229,8 @@ impl<'a> AgentLoop<'a> {
         &self.config
     }
 
-    /// Continues a turn that stopped at the cost threshold.
-    pub fn approve_cost(&mut self) {
-        self.cost_approved = true;
-    }
-
-    /// Runs the turn. A `CostApproval` outcome can be resumed by calling `approve_cost` and `run`
-    /// again; the transcript and journal carry over.
+    /// Runs the turn. A stopped/fused turn can be resumed by calling `run` again; the transcript
+    /// and journal carry over.
     pub fn run(&mut self) -> RunOutcome {
         let started = Instant::now();
         let mut last_progress = Instant::now();
@@ -278,9 +244,6 @@ impl<'a> AgentLoop<'a> {
             }
             if last_progress.elapsed() >= self.config.stall_timeout {
                 return RunOutcome::Stalled { steps };
-            }
-            if !self.cost_approved && self.journal.total_cost() >= self.config.cost_warning_usd {
-                return RunOutcome::CostApproval { steps, cost_usd: self.journal.total_cost() };
             }
             self.drain_interventions();
             self.compact_if_needed();
@@ -299,10 +262,6 @@ impl<'a> AgentLoop<'a> {
             let mut entry = entry;
             if let Some((prompt, completion)) = collector.usage {
                 entry = entry.with_usage(prompt, completion);
-                if let (Some(input), Some(output)) = (self.config.input_usd_per_mtok, self.config.output_usd_per_mtok) {
-                    let cost = (f64::from(prompt) * input + f64::from(completion) * output) / 1_000_000.0;
-                    entry = entry.with_cost(cost);
-                }
                 self.calibration.record(estimated, u64::from(prompt));
             }
             self.journal.push(entry);
@@ -748,22 +707,6 @@ mod tests {
     }
 
     #[test]
-    fn cost_threshold_asks_for_approval_then_continues() {
-        let provider = Scripted::new(vec![call_response("c1", "get_node", "{}"), text_response("done")]);
-        let mut host = Host::default();
-        let mut cfg = config();
-        cfg.cost_warning_usd = 0.0;
-        let mut agent = AgentLoop::new(&provider, &mut host, default_registry(), "system", Budget::for_window(128_000), cfg);
-        agent.transcript_mut().push(Message::user("x"));
-        // The first check sees zero cost, so the first request runs; the threshold then trips.
-        let first = agent.run();
-        assert!(matches!(first, RunOutcome::CostApproval { .. } | RunOutcome::Done { .. }));
-        agent.approve_cost();
-        let second = agent.run();
-        assert!(matches!(second, RunOutcome::Done { .. }));
-    }
-
-    #[test]
     fn an_empty_tool_call_id_is_closed_by_the_sanitizer() {
         let provider = Scripted::new(vec![
             vec![
@@ -871,27 +814,6 @@ mod tests {
         assert_eq!(call_count(&calls), 2);
         assert_eq!(call_name(&calls, 1).as_deref(), Some("design_audit"));
         assert!(agent.transcript().entries().iter().any(|e| e.message.text.contains("design_audit")));
-    }
-
-    #[test]
-    fn cost_is_recorded_when_prices_are_set() {
-        struct Priced;
-        impl Provider for Priced {
-            fn stream(&self, _request: &ChatRequest, sink: &mut dyn EventSink) -> Result<(), ProviderError> {
-                sink.event(StreamEvent::Usage { prompt_tokens: 1_000_000, completion_tokens: 0 });
-                sink.event(StreamEvent::Text("ok".into()));
-                Ok(())
-            }
-        }
-        let mut cfg = config();
-        cfg.input_usd_per_mtok = Some(2.0);
-        cfg.output_usd_per_mtok = Some(8.0);
-        cfg.cost_warning_usd = 100.0;
-        let mut host = Host::default();
-        let mut agent = AgentLoop::new(&Priced, &mut host, default_registry(), "system", Budget::for_window(128_000), cfg);
-        agent.transcript_mut().push(Message::user("x"));
-        assert_eq!(agent.run(), RunOutcome::Done { steps: 1 });
-        assert!((agent.journal().total_cost() - 2.0).abs() < 1e-9, "{}", agent.journal().total_cost());
     }
 
     #[test]

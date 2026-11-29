@@ -15,7 +15,7 @@
 //! - [`run`] — the step loop: soft stop at a command boundary, intervention at the next step,
 //!   loop detection and fuses (R2, R4.4, R32).
 //! - [`journal`] — one line per model request: estimate against fact, prefix fingerprint, block
-//!   sizes and cost (R4.4, R32).
+//!   sizes (R4.4).
 //!
 //! The loop is headless and testable: a [`provider::Provider`] and a [`tools::ToolHost`] are
 //! traits, so the tests run the whole cycle without a network or a window.

@@ -31,8 +31,6 @@ pub struct HistoryRecord {
     pub messages: Vec<Message>,
     #[serde(default)]
     pub steps: usize,
-    #[serde(default)]
-    pub cost_usd: f64,
     /// The document's node-id fingerprint after the turn, for the external-move match (R11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
@@ -40,7 +38,7 @@ pub struct HistoryRecord {
 
 impl HistoryRecord {
     pub fn now(prompt: impl Into<String>, answer: impl Into<String>) -> Self {
-        Self { time: now_rfc3339(), prompt: prompt.into(), answer: answer.into(), messages: Vec::new(), steps: 0, cost_usd: 0.0, fingerprint: None }
+        Self { time: now_rfc3339(), prompt: prompt.into(), answer: answer.into(), messages: Vec::new(), steps: 0, fingerprint: None }
     }
 
     pub fn with_messages(mut self, messages: Vec<Message>) -> Self {
@@ -48,9 +46,8 @@ impl HistoryRecord {
         self
     }
 
-    pub fn with_turn(mut self, steps: usize, cost_usd: f64) -> Self {
+    pub fn with_turn(mut self, steps: usize) -> Self {
         self.steps = steps;
-        self.cost_usd = cost_usd;
         self
     }
 
@@ -301,7 +298,7 @@ mod tests {
     }
 
     fn record(prompt: &str, answer: &str) -> HistoryRecord {
-        HistoryRecord::now(prompt, answer).with_messages(vec![Message::user(prompt), Message::assistant(answer)]).with_turn(2, 0.01)
+        HistoryRecord::now(prompt, answer).with_messages(vec![Message::user(prompt), Message::assistant(answer)]).with_turn(2)
     }
 
     #[test]

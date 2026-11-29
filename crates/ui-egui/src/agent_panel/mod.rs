@@ -67,13 +67,9 @@ enum UiEvent {
         ok: bool,
         text: String,
     },
-    CostApproval {
-        cost: f64,
-    },
     Done {
         outcome: RunOutcome,
         added: Vec<Message>,
-        cost: f64,
         steps: usize,
         tokens: u64,
     },
@@ -96,8 +92,6 @@ pub struct AgentRuntime {
     stop: Option<StopToken>,
     /// Notes typed while the run is in flight, delivered at the next step boundary.
     interventions: Option<InterventionQueue>,
-    approval_tx: Option<mpsc::Sender<()>>,
-    awaiting_cost: Option<f64>,
     turn_undo: Option<(usize, u64)>,
     state: Arc<Mutex<Option<DesignState>>>,
     attachments: Attachments,
@@ -109,12 +103,9 @@ pub struct AgentRuntime {
     history_checked: Option<(PathBuf, u64, String)>,
     /// A dismissed offer: the path and fingerprint it was dismissed for.
     history_dismissed: Option<(PathBuf, String)>,
-    /// What the last turn cost and how large its last request was, for the header.
-    last_cost: f64,
+    /// How large the last request was, for the header.
     last_tokens: u64,
     last_steps: usize,
-    /// Everything spent in this session, when the profile has prices.
-    spent_usd: f64,
     /// The active profile sends images to the model.
     vision: bool,
     /// The last turn ended at a fuse or a stop; the user can continue from the same transcript.
@@ -142,8 +133,6 @@ impl Default for AgentRuntime {
             event_rx: None,
             stop: None,
             interventions: None,
-            approval_tx: None,
-            awaiting_cost: None,
             turn_undo: None,
             state: Arc::new(Mutex::new(None)),
             attachments: Attachments::new(),
@@ -152,10 +141,8 @@ impl Default for AgentRuntime {
             history_offer: None,
             history_checked: None,
             history_dismissed: None,
-            last_cost: 0.0,
             last_tokens: 0,
             last_steps: 0,
-            spent_usd: 0.0,
             vision: false,
             can_continue: false,
             pending_tool: None,
@@ -469,31 +456,23 @@ fn on_event(app: &mut FigApp, event: UiEvent) {
             app.agent.lines.push(Line { role: "tool".into(), text: format!("{mark} {name}: {shown}") });
             app.agent.after_tool = true;
         }
-        UiEvent::CostApproval { cost } => {
-            app.agent.awaiting_cost = Some(cost);
-            app.agent.status = format!("This turn reached ${cost:.2}. Approve to continue.");
-        }
-        UiEvent::Done { outcome, added, cost, steps, tokens } => {
+        UiEvent::Done { outcome, added, steps, tokens } => {
             let rt = &mut app.agent;
             rt.running = false;
             rt.stop = None;
             rt.interventions = None;
-            rt.approval_tx = None;
             rt.pending_tool = None;
             rt.approved_tools.clear();
-            rt.awaiting_cost = None;
             rt.turn_undo = Some((steps, app.session.ds().ok().map(|ds| ds.revision).unwrap_or(0)));
             rt.tool_rx = None;
             rt.event_rx = None;
-            rt.last_cost = cost;
             rt.last_tokens = tokens;
             rt.last_steps = steps;
-            rt.spent_usd += cost;
             rt.can_continue = matches!(
                 outcome,
                 RunOutcome::StepFuse { .. } | RunOutcome::TimeFuse { .. } | RunOutcome::Stalled { .. } | RunOutcome::Stopped { .. }
             );
-            rt.status = outcome_text(&outcome, steps, tokens, cost);
+            rt.status = outcome_text(&outcome, steps, tokens);
             // The turn is over: the bytes go, the history keeps the names, types and text (R27.1).
             rt.attachments.clear();
             rt.attachment_message.clear();
@@ -507,27 +486,22 @@ fn on_event(app: &mut FigApp, event: UiEvent) {
                 .filter(|line| !line.text.trim().is_empty())
                 .collect();
             let prompt = rt.last_prompt.clone();
-            save_history(app, &prompt, &added, &outcome, cost);
+            save_history(app, &prompt, &added, &outcome);
         }
     }
 }
 
-/// A one-line close for a turn: what happened and what it cost.
-fn outcome_text(outcome: &RunOutcome, steps: usize, tokens: u64, cost: f64) -> String {
+/// A one-line close for a turn: what happened and how many tokens it used.
+fn outcome_text(outcome: &RunOutcome, steps: usize, tokens: u64) -> String {
     let steps = steps.to_string();
     let tokens = tokens.to_string();
-    let cost = format!("{cost:.4}");
     match outcome {
-        RunOutcome::Done { .. } if cost != "0.0000" => {
-            trf("Done · {steps} steps · {tokens} tokens · ${cost}", &[("steps", &steps), ("tokens", &tokens), ("cost", &cost)])
-        }
         RunOutcome::Done { .. } => trf("Done · {steps} steps · {tokens} tokens", &[("steps", &steps), ("tokens", &tokens)]),
         RunOutcome::Stopped { .. } => trf("Stopped after {steps} steps", &[("steps", &steps)]),
         RunOutcome::Failed { error, .. } => trf("Failed: {error}", &[("error", error)]),
         RunOutcome::StepFuse { .. } => trf("Stopped at the {steps}-step limit", &[("steps", &steps)]),
         RunOutcome::TimeFuse { .. } => tr("Stopped at the time limit").to_string(),
         RunOutcome::Stalled { .. } => tr("Stopped: the model was silent too long").to_string(),
-        RunOutcome::CostApproval { cost_usd, .. } => trf("Paused at ${cost} for approval", &[("cost", &format!("{cost_usd:.2}"))]),
     }
 }
 
@@ -535,7 +509,7 @@ fn may_mutate(name: &str) -> bool {
     matches!(name, "create_node" | "set_properties" | "delete_nodes" | "batch" | "run_command" | "undo" | "redo" | "asset_download" | "site_copy")
 }
 
-fn save_history(app: &mut FigApp, prompt: &str, added: &[Message], outcome: &RunOutcome, cost: f64) {
+fn save_history(app: &mut FigApp, prompt: &str, added: &[Message], outcome: &RunOutcome) {
     let Some(dir) = app.services.config_dir() else {
         return;
     };
@@ -550,7 +524,7 @@ fn save_history(app: &mut FigApp, prompt: &str, added: &[Message], outcome: &Run
         .filter(|text| !text.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-    let record = HistoryRecord::now(prompt, answer).with_messages(added.to_vec()).with_turn(outcome.steps(), cost).with_fingerprint(fingerprint);
+    let record = HistoryRecord::now(prompt, answer).with_messages(added.to_vec()).with_turn(outcome.steps()).with_fingerprint(fingerprint);
     let _ = HistoryStore::new(dir.join("history")).append(std::path::Path::new(&path), &record);
 }
 
@@ -591,7 +565,6 @@ fn start_run(app: &mut FigApp, ctx: &egui::Context) {
 
     let (tool_tx, tool_rx) = mpsc::channel();
     let (event_tx, event_rx) = mpsc::channel();
-    let (approval_tx, approval_rx) = mpsc::channel();
     let state = Arc::new(Mutex::new(None));
     let stop = StopToken::new();
     let interventions = InterventionQueue::new();
@@ -623,10 +596,7 @@ fn start_run(app: &mut FigApp, ctx: &egui::Context) {
             model: worker_profile.default_model.clone(),
             temperature: worker_profile.temperature,
             max_steps: 60,
-            cost_warning_usd: 1.0,
             vision: worker_profile.supports_vision,
-            input_usd_per_mtok: worker_profile.input_usd_per_mtok,
-            output_usd_per_mtok: worker_profile.output_usd_per_mtok,
             ..RunConfig::default()
         };
         let budget = Budget::for_window(worker_profile.window());
@@ -637,25 +607,12 @@ fn start_run(app: &mut FigApp, ctx: &egui::Context) {
             agent.transcript_mut().push(message);
         }
         agent.transcript_mut().push(Message::user_with_images(worker_user_text, worker_images));
-        let outcome = loop {
-            let outcome = agent.run();
-            if let RunOutcome::CostApproval { cost_usd, .. } = &outcome {
-                let _ = worker_events.send(UiEvent::CostApproval { cost: *cost_usd });
-                worker_ctx.request_repaint();
-                if approval_rx.recv().is_err() {
-                    break outcome;
-                }
-                agent.approve_cost();
-                continue;
-            }
-            break outcome;
-        };
+        let outcome = agent.run();
         let added = agent.transcript().messages_from(prior_len);
-        let cost = agent.journal().total_cost();
         let tokens = agent.journal().entries().iter().rev().find_map(|entry| entry.actual_prompt_tokens).unwrap_or(0);
         drop(agent);
         let steps = host.steps;
-        let _ = worker_events.send(UiEvent::Done { outcome, added, cost, steps, tokens });
+        let _ = worker_events.send(UiEvent::Done { outcome, added, steps, tokens });
         worker_ctx.request_repaint();
     });
 
@@ -676,9 +633,7 @@ fn start_run(app: &mut FigApp, ctx: &egui::Context) {
     rt.event_rx = Some(event_rx);
     rt.stop = Some(stop);
     rt.interventions = Some(interventions);
-    rt.approval_tx = Some(approval_tx);
     rt.pending_tool = None;
     rt.approved_tools.clear();
-    rt.awaiting_cost = None;
     rt.state = state;
 }

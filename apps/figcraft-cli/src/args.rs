@@ -228,7 +228,7 @@ pub struct AgentArgs {
     /// A SearXNG-compatible endpoint for websearch (FIGCRAFT_SEARCH_BASE)
     #[arg(long, env = "FIGCRAFT_SEARCH_BASE", value_name = "URL")]
     pub search_base: Option<String>,
-    /// Print the run journal (token counts and cost) to stderr
+    /// Print the run journal (token counts) to stderr
     #[arg(long)]
     pub journal: bool,
     #[command(flatten)]

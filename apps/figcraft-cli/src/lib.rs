@@ -222,7 +222,6 @@ fn agent(a: &AgentArgs, io: &mut Io) -> CliResult<i32> {
             );
         }
     }
-    let cost = agent.journal().total_cost();
     let steps = outcome.steps();
     drop(agent);
 
@@ -233,7 +232,7 @@ fn agent(a: &AgentArgs, io: &mut Io) -> CliResult<i32> {
     let out = a.out.clone().unwrap_or_else(|| a.file.clone());
     let doc = session.doc().map_err(|e| CliError::Failed(e.to_string()))?;
     files::write_doc(doc, page, &out, io)?;
-    let record = HistoryRecord::now(a.prompt.clone(), answer).with_messages(added).with_turn(steps, cost).with_fingerprint(fingerprint);
+    let record = HistoryRecord::now(a.prompt.clone(), answer).with_messages(added).with_turn(steps).with_fingerprint(fingerprint);
     if let Err(error) = store.append(&document_path, &record) {
         errln!(io, "note: the turn was saved to {out}, but its history was not: {error}");
     }

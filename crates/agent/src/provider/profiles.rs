@@ -22,12 +22,6 @@ pub struct Profile {
     /// Context window in tokens; [`DEFAULT_CONTEXT_WINDOW`] when the profile left it empty.
     pub context_window: u64,
     pub temperature: Option<f32>,
-    /// Price per million input tokens in US dollars. `None`: the run journal reports tokens only.
-    #[serde(default)]
-    pub input_usd_per_mtok: Option<f64>,
-    /// Price per million output tokens in US dollars.
-    #[serde(default)]
-    pub output_usd_per_mtok: Option<f64>,
     /// Whether the model accepts images (R15, R27.2).
     pub supports_vision: bool,
     /// Whether the model emits tool calls. A model without them is refused when the profile is
@@ -46,8 +40,6 @@ impl Profile {
             default_model,
             context_window: DEFAULT_CONTEXT_WINDOW,
             temperature: None,
-            input_usd_per_mtok: None,
-            output_usd_per_mtok: None,
             supports_vision: false,
             supports_tools: true,
         }
@@ -238,18 +230,6 @@ mod tests {
         profiles.set_all(vec![second], 99);
         assert_eq!(profiles.list().len(), 1);
         assert_eq!(profiles.active().expect("active").name, "Second");
-    }
-
-    #[test]
-    fn prices_round_trip_and_default_to_none() {
-        let mut p = ok_profile();
-        p.input_usd_per_mtok = Some(3.0);
-        let text = serde_json::to_string(&p).expect("serialize");
-        let back: Profile = serde_json::from_str(&text).expect("deserialize");
-        assert_eq!(back.input_usd_per_mtok, Some(3.0));
-        assert_eq!(back.output_usd_per_mtok, None);
-        let old: Profile = serde_json::from_str(r#"{"name":"x","base_url":"http://h/v1","api_key":"k","models":["m"],"default_model":"m","context_window":1000,"temperature":null,"supports_vision":false,"supports_tools":true}"#).expect("old json");
-        assert_eq!(old.input_usd_per_mtok, None);
     }
 
     #[test]

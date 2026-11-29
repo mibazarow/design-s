@@ -31,9 +31,6 @@ pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActio
         if !rt.provider_label.is_empty() {
             ui.add(egui::Label::new(RichText::new(&rt.provider_label).small().weak()).truncate());
         }
-        if rt.spent_usd > 0.0 {
-            ui.label(RichText::new(format!("${:.4}", rt.spent_usd)).small().weak());
-        }
         if rt.vision {
             ui.label(RichText::new(tr("vision")).small().weak());
         }
@@ -46,24 +43,7 @@ pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActio
             rt.provider_loaded = false;
             crate::dialogs::agent::open(ui.ctx());
         }
-        if let Some(cost) = rt.awaiting_cost {
-            let approve = ui.button(format!("Approve ${cost:.2}"));
-            a11y::named_button(&approve, &format!("Approve ${cost:.2}"));
-            if approve.clicked() {
-                if let Some(tx) = rt.approval_tx.take() {
-                    let _ = tx.send(());
-                }
-                rt.awaiting_cost = None;
-                rt.status = "Working…".into();
-            }
-            let cancel = ui.button(tr("Cancel"));
-            a11y::named_button(&cancel, tr("Cancel"));
-            if cancel.clicked() {
-                rt.approval_tx = None;
-                rt.awaiting_cost = None;
-                rt.status = "Cancelled".into();
-            }
-        } else if rt.running {
+        if rt.running {
             let stop = ui.button("Stop");
             a11y::named_button(&stop, "Stop");
             if stop.clicked() {
