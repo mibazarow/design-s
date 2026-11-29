@@ -49,4 +49,4 @@ egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The agent's clipboard tools read and write the system clipboard on the UI thread.
-arboard = { workspace = true }
+arboard = { workspace = true, features = ["image-data"] }

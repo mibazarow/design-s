@@ -18,4 +18,19 @@ impl Clipboard for SystemClipboard {
         let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
         clipboard.set_text(text).map_err(|error| error.to_string())
     }
+
+    fn read_image(&mut self) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+        let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
+        match clipboard.get_image() {
+            Ok(image) => Ok(Some((image.width as u32, image.height as u32, image.bytes.into_owned()))),
+            Err(arboard::Error::ContentNotAvailable) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn write_image(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+        let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
+        let image = arboard::ImageData { width: width as usize, height: height as usize, bytes: std::borrow::Cow::Borrowed(rgba) };
+        clipboard.set_image(image).map_err(|error| error.to_string())
+    }
 }

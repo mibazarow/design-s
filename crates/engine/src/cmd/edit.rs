@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use figcraft_doc::{Document, Effect, ExportSetting, ImageData, LayoutGrid, Node, NodeId, NodeKind};
+use figcraft_doc::{Document, Effect, ExportFormat, ExportSetting, ImageData, LayoutGrid, Node, NodeId, NodeKind};
 use figcraft_geom::{Affine, Point};
 use serde_json::{Map, Value, json};
 
@@ -62,6 +62,53 @@ const LAYER_TYPES: [&str; 16] = [
 /// query lowercased on its own (`Σ` to `σ`) still matches a name ending in it (`ΟΣ` to `ος`).
 fn fold(s: &str) -> String {
     s.to_lowercase().replace('ς', "σ")
+}
+
+/// Copy as text: the characters of the selected text layers, one per line.
+fn copy_as_text(s: &mut Session, _: &Value) -> Result<Value> {
+    let ids = s.selection();
+    let doc = s.doc()?;
+    let text: Vec<&str> =
+        ids.iter().filter_map(|id| doc.node(*id)).filter_map(|node| node.kind.text().map(|text| text.characters.as_str())).collect();
+    if text.is_empty() {
+        return Err(bad("edit.copyAsText", "select at least one text layer"));
+    }
+    Ok(json!({"text": text.join("\n")}))
+}
+
+/// Copy as CSS: the selected layer's generated CSS declarations.
+fn copy_as_css(s: &mut Session, _: &Value) -> Result<Value> {
+    let first = *s.selection().first().ok_or_else(|| bad("edit.copyAsCss", "select a layer"))?;
+    let doc = s.doc()?;
+    let css = crate::codegen::code_for(doc, first, crate::codegen::CodeLang::Css);
+    Ok(json!({"css": css}))
+}
+
+/// Copy as SVG: the selected layers (or the page) as SVG markup.
+fn copy_as_svg(s: &mut Session, _: &Value) -> Result<Value> {
+    let ids = s.selection();
+    let doc = s.doc()?;
+    let bytes = crate::cmd::file::export_bytes(doc, &ids, ExportFormat::Svg, 1.0)?;
+    let svg = String::from_utf8(bytes).map_err(|_| EngineError::Other("the SVG is not UTF-8".into()))?;
+    Ok(json!({"svg": svg}))
+}
+
+/// Copy as PNG: the selected layers together at 2x, as raw sRGB pixels for the OS clipboard.
+fn copy_as_png(s: &mut Session, _: &Value) -> Result<Value> {
+    use base64::Engine as _;
+    let ids = s.selection();
+    let doc = s.doc()?;
+    let mut pix = crate::cmd::file::copy_png(doc, &ids).ok_or_else(|| bad("edit.copyAsPng", "select something with a visible area"))?;
+    figcraft_render::to_srgb(&mut pix, doc.color_profile);
+    let rgba = figcraft_render::to_rgba8(&pix);
+    let data = base64::engine::general_purpose::STANDARD.encode(&rgba);
+    Ok(json!({"rgba": data, "width": pix.width(), "height": pix.height()}))
+}
+
+/// Copy link: a `design-s://node/<id>` link to the first selected layer.
+fn copy_link(s: &mut Session, _: &Value) -> Result<Value> {
+    let first = *s.selection().first().ok_or_else(|| bad("edit.copyLink", "select a layer"))?;
+    Ok(json!({"link": format!("design-s://node/{}", first.0)}))
 }
 
 fn node_find(s: &mut Session, p: &Value) -> Result<Value> {
@@ -156,6 +203,11 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!("edit.pasteOver", "Paste over selection", "{}", true, paste_over),
         spec!("edit.pasteReplace", "Paste to replace", "{ids?}", true, paste_replace),
+        spec!("edit.copyAsText", "Copy as text", "{}", false, copy_as_text),
+        spec!("edit.copyAsCss", "Copy as CSS", "{}", false, copy_as_css),
+        spec!("edit.copyAsSvg", "Copy as SVG", "{}", false, copy_as_svg),
+        spec!("edit.copyAsPng", "Copy as PNG", "{}", false, copy_as_png),
+        spec!("edit.copyLink", "Copy link to selection", "{}", false, copy_link),
         spec!("edit.copyProperties", "Copy properties", "{id?}", false, copy_props),
         spec!("edit.pasteProperties", "Paste properties", "{ids?}", true, paste_props),
         spec!(

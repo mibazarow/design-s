@@ -153,7 +153,7 @@ pub fn show(app: &mut FigApp, ctx: &Context) {
         }
         ui.separator();
         if ui.button("Open agent panel").clicked() {
-            app.agent.open = true;
+            crate::agent_panel::open_tab(app);
         }
         if !state.status.is_empty() {
             ui.label(&state.status);

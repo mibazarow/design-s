@@ -285,6 +285,8 @@ fn mode_switcher(app: &mut FigApp, ui: &mut Ui, x: f32, cy: f32, t: &Tokens) {
         crate::RightTab::Design => 1,
         crate::RightTab::Prototype => 2,
         crate::RightTab::Inspect => 3,
+        // The Agent tab is not one of the four canvas modes; none is highlighted.
+        crate::RightTab::Agent => usize::MAX,
     };
     let seg = Rect::from_min_size(pos2(x, cy - TOOL_CELL / 2.0), vec2(4.0 * TOOL_CELL, TOOL_CELL));
     ui.painter().rect_filled(seg, CornerRadius::same(5), t.field);
@@ -340,7 +342,7 @@ fn agent_button(app: &mut FigApp, ui: &mut Ui, canvas: Rect, pill: Rect, t: &Tok
     ui.painter().circle_filled(hr.center(), 16.0, t.panel);
     crate::icons::paint(ui.painter(), hr.shrink(8.0), crate::icons::Icon::Comment, t.text);
     if resp.clicked() {
-        app.agent.open = !app.agent.open;
+        crate::agent_panel::open_tab(app);
     }
 }
 

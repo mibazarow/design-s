@@ -17,6 +17,10 @@ pub(super) struct WindowActions {
     pub(super) paste: bool,
     pub(super) continue_history: bool,
     pub(super) dismiss_history: bool,
+    pub(super) allow_tool: bool,
+    pub(super) allow_tool_always: bool,
+    pub(super) deny_tool: bool,
+    pub(super) expand: bool,
 }
 
 pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActions {
@@ -33,6 +37,11 @@ pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActio
         }
         if rt.vision {
             ui.label(RichText::new(tr("vision")).small().weak());
+        }
+        let expand = ui.small_button("⤢");
+        a11y::named_button(&expand, tr("Expand the agent window"));
+        if expand.clicked() {
+            actions.expand = true;
         }
         let settings = ui.button(tr("Provider settings"));
         a11y::named_button(&settings, tr("Provider settings"));
@@ -84,6 +93,35 @@ pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActio
             }
         }
     });
+    if let Some(pending) = &rt.pending_tool {
+        let name = pending.request.name.clone();
+        let args = serde_json::to_string(&pending.request.args).unwrap_or_default();
+        let args: String = args.chars().take(240).collect();
+        egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(6).inner_margin(8).show(ui, |ui| {
+            if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                actions.deny_tool = true;
+            }
+            ui.label(RichText::new(trf("The agent asks to run {tool}.", &[("tool", &name)])).strong());
+            ui.label(RichText::new(args).small().weak());
+            ui.horizontal(|ui| {
+                let allow = ui.button(tr("Allow"));
+                a11y::named_button(&allow, tr("Allow"));
+                if allow.clicked() {
+                    actions.allow_tool = true;
+                }
+                let always = ui.button(tr("Allow for this turn"));
+                a11y::named_button(&always, tr("Allow for this turn"));
+                if always.clicked() {
+                    actions.allow_tool_always = true;
+                }
+                let deny = ui.button(tr("Deny"));
+                a11y::named_button(&deny, tr("Deny"));
+                if deny.clicked() {
+                    actions.deny_tool = true;
+                }
+            });
+        });
+    }
     if let Some(offer) = rt.history_offer.clone() {
         let old = offer.old.display().to_string();
         let text = trf("Conversation history for this file was found under {path}. Continue it?", &[("path", &old)]);

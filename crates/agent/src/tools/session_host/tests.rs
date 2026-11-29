@@ -104,9 +104,14 @@ fn the_audit_finds_and_fixes_the_safe_problems() {
     assert_eq!(restored.data["counts"]["duplicate_name"], 1);
 }
 
+type SharedImage = std::sync::Arc<std::sync::Mutex<Option<(u32, u32, Vec<u8>)>>>;
+
+#[derive(Default)]
 struct FakeClipboard {
     text: Option<String>,
-    written: Vec<String>,
+    written: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    image: Option<(u32, u32, Vec<u8>)>,
+    image_written: SharedImage,
 }
 
 impl Clipboard for FakeClipboard {
@@ -114,14 +119,25 @@ impl Clipboard for FakeClipboard {
         Ok(self.text.clone())
     }
     fn write_text(&mut self, text: &str) -> Result<(), String> {
-        self.written.push(text.to_string());
+        if let Ok(mut written) = self.written.lock() {
+            written.push(text.to_string());
+        }
+        Ok(())
+    }
+    fn read_image(&mut self) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+        Ok(self.image.clone())
+    }
+    fn write_image(&mut self, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+        if let Ok(mut written) = self.image_written.lock() {
+            *written = Some((width, height, rgba.to_vec()));
+        }
         Ok(())
     }
 }
 
 #[test]
 fn clipboard_read_marks_its_text_as_data() {
-    let mut host = SessionHost::new(Session::new()).with_clipboard(Box::new(FakeClipboard { text: Some("hi".into()), written: Vec::new() }));
+    let mut host = SessionHost::new(Session::new()).with_clipboard(Box::new(FakeClipboard { text: Some("hi".into()), ..FakeClipboard::default() }));
     let envelope = host.call("clipboard_read", &json!({}));
     assert!(envelope.ok, "{}", envelope.to_text());
     let text = envelope.data["text"].as_str().unwrap_or_default();
@@ -131,7 +147,7 @@ fn clipboard_read_marks_its_text_as_data() {
 
 #[test]
 fn clipboard_write_needs_confirmation() {
-    let mut host = SessionHost::new(Session::new()).with_clipboard(Box::new(FakeClipboard { text: None, written: Vec::new() }));
+    let mut host = SessionHost::new(Session::new()).with_clipboard(Box::new(FakeClipboard::default()));
     let refused = host.call("clipboard_write", &json!({"text": "x"}));
     assert!(!refused.ok);
     assert!(refused.to_text().contains("confirmation_required"));
@@ -248,6 +264,41 @@ fn an_image_url_is_downloaded_and_placed() {
     );
     assert!(result.ok, "{}", result.to_text());
     assert!(!host.session().doc().expect("a document").images.is_empty(), "the picture is in the file");
+}
+
+#[test]
+fn copy_as_text_and_png_reach_the_os_clipboard() {
+    let mut host = SessionHost::new(Session::new());
+    let text = host.call("create_node", &json!({"type": "text", "x": 0, "y": 0, "text": "Hello", "props": {"fontSize": 20}}));
+    let id = text.data["node"]["id"].as_u64().and_then(|id| id_of(&json!(id))).expect("a text id");
+    assert!(host.call("select", &json!({"ids": [id.0]})).ok);
+    let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let image_written = std::sync::Arc::new(std::sync::Mutex::new(None));
+    host =
+        host.with_clipboard(Box::new(FakeClipboard { written: written.clone(), image_written: image_written.clone(), ..FakeClipboard::default() }));
+    assert!(host.call("run_command", &json!({"id": "edit.copyAsText"})).ok);
+    assert_eq!(written.lock().map(|w| w.clone()).unwrap_or_default(), vec!["Hello".to_string()]);
+    let rect = host.call("create_node", &json!({"type": "rectangle", "x": 0, "y": 0, "width": 10, "height": 10, "props": {"fill": "#3366FF"}}));
+    let rid = rect.data["node"]["id"].as_u64().and_then(|id| id_of(&json!(id))).expect("a rect id");
+    assert!(host.call("select", &json!({"ids": [rid.0]})).ok);
+    assert!(host.call("run_command", &json!({"id": "edit.copyAsPng"})).ok);
+    let image = image_written.lock().ok().and_then(|i| i.clone()).expect("png pixels");
+    assert_eq!((image.0, image.1), (20, 20), "2x the 10 px layer");
+    assert_eq!(image.2.len(), 20 * 20 * 4);
+}
+
+#[test]
+fn clipboard_paste_places_an_image_and_needs_confirmation() {
+    let pixels = vec![255u8; 2 * 2 * 4];
+    let mut host =
+        SessionHost::new(Session::new()).with_clipboard(Box::new(FakeClipboard { image: Some((2, 2, pixels)), ..FakeClipboard::default() }));
+    let refused = host.call("clipboard_paste", &json!({}));
+    assert!(!refused.ok);
+    assert!(refused.to_text().contains("confirmation_required"));
+    let pasted = host.call("clipboard_paste", &json!({"confirm": true}));
+    assert!(pasted.ok, "{}", pasted.to_text());
+    assert_eq!(pasted.data["pasted"], "image");
+    assert!(!host.session().doc().expect("a document").images.is_empty());
 }
 
 #[test]

@@ -319,13 +319,7 @@ pub fn shortcut(id: &str) -> Option<&'static str> {
 /// isn't one yet). `yes` is never written here: an id is `yes` only when [`crate::find_command`] has
 /// it, the registry `figcraft-cli` and the MCP server load. The UI-layer ids that `cargo xtask parity`
 /// passes as `extra` light up a menu item but are not `yes`. An unmarked id is `unknown`.
-pub const HEADLESS: &[(&str, &str, &str, &str)] = &[
-    ("edit.copyAsSvg", "partial", "os", "`file.exportSvg` writes the same SVG to a file; the clipboard is the OS's"),
-    ("edit.copyAsPng", "partial", "os", "`file.export` writes the PNG to a file; the clipboard is the OS's"),
-    ("edit.copyAsCss", "partial", "os", "`inspect.code` with `language: css` returns the same CSS; the clipboard is the OS's"),
-    ("edit.copyAsText", "no", "os", "puts the selected layers' text on the OS clipboard"),
-    ("edit.copyLink", "no", "os", "puts a `design-s://` link on the OS clipboard"),
-];
+pub const HEADLESS: &[(&str, &str, &str, &str)] = &[];
 
 /// One counted catalog item's RFC-0052 value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

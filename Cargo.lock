@@ -2557,6 +2557,7 @@ dependencies = [
  "figcraft-engine",
  "figcraft-format",
  "figcraft-render",
+ "image",
  "pdf-extract",
  "quick-xml 0.42.0",
  "regex",

@@ -39,6 +39,14 @@ pub type Renderer = Box<dyn FnMut(&Session, &[NodeId], f64) -> Result<Vec<u8>, S
 pub trait Clipboard {
     fn read_text(&mut self) -> Result<Option<String>, String>;
     fn write_text(&mut self, text: &str) -> Result<(), String>;
+    /// The clipboard's image as straight RGBA pixels, when it holds one.
+    fn read_image(&mut self) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+        Ok(None)
+    }
+    /// Writes RGBA pixels to the clipboard as an image.
+    fn write_image(&mut self, _width: u32, _height: u32, _rgba: &[u8]) -> Result<(), String> {
+        Err("this host cannot write images to the clipboard".into())
+    }
 }
 
 /// The parts of the host that outlive one tool call: the skill library, file access, clipboard and
@@ -174,9 +182,45 @@ impl SessionHost {
 
     pub(super) fn run(&mut self, id: &str, params: &Value) -> ToolEnvelope {
         match self.session.execute_as(Some(AGENT_NAME), id, params) {
-            Ok(value) => ToolEnvelope::ok(value),
+            Ok(value) => match self.copy_result_to_clipboard(id, &value) {
+                Some(envelope) => envelope,
+                None => ToolEnvelope::ok(value),
+            },
             Err(error) => command_error(id, &error.to_string()),
         }
+    }
+
+    /// Copy-as commands form their content in the engine; the OS clipboard is the host's job (R7).
+    /// The model only sees a short receipt, never the base64 pixels.
+    fn copy_result_to_clipboard(&mut self, id: &str, value: &Value) -> Option<ToolEnvelope> {
+        let (text, hint) = match id {
+            "edit.copyAsText" => (value.get("text").and_then(Value::as_str)?.to_string(), "copied the selected text"),
+            "edit.copyAsCss" => (value.get("css").and_then(Value::as_str)?.to_string(), "copied the selected layer's CSS"),
+            "edit.copyAsSvg" => (value.get("svg").and_then(Value::as_str)?.to_string(), "copied the selection as SVG"),
+            "edit.copyLink" => (value.get("link").and_then(Value::as_str)?.to_string(), "copied the layer link"),
+            "edit.copyAsPng" => {
+                use base64::Engine as _;
+                let width = value.get("width").and_then(Value::as_u64)? as u32;
+                let height = value.get("height").and_then(Value::as_u64)? as u32;
+                let rgba = base64::engine::general_purpose::STANDARD.decode(value.get("rgba")?.as_str()?).ok()?;
+                let Some(clipboard) = self.services.clipboard.as_mut() else {
+                    return Some(not_available("clipboard"));
+                };
+                return Some(match clipboard.write_image(width, height, &rgba) {
+                    Ok(()) => ToolEnvelope::ok(json!({"copied": "png", "width": width, "height": height}))
+                        .with_hint("the image is on the system clipboard; paste it into another app"),
+                    Err(message) => ToolEnvelope::err("clipboard_write_failed", message),
+                });
+            }
+            _ => return None,
+        };
+        let Some(clipboard) = self.services.clipboard.as_mut() else {
+            return Some(not_available("clipboard"));
+        };
+        Some(match clipboard.write_text(&text) {
+            Ok(()) => ToolEnvelope::ok(json!({"copied": id, "chars": text.chars().count()})).with_hint(hint),
+            Err(message) => ToolEnvelope::err("clipboard_write_failed", message),
+        })
     }
 }
 
@@ -285,6 +329,7 @@ impl ToolHost for SessionHost {
             "file_list" => self.services.files.list(args),
             "clipboard_read" => self.clipboard_read(),
             "clipboard_write" => self.clipboard_write(args),
+            "clipboard_paste" => self.clipboard_paste(args),
             "browser" => self.browser(args),
             "webfetch" => self.webfetch(args),
             "websearch" => self.websearch(args),

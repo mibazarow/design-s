@@ -48,6 +48,12 @@ struct ToolRequest {
     reply: mpsc::SyncSender<ToolEnvelope>,
 }
 
+/// A risky tool call waiting for the user's card (R14).
+struct PendingTool {
+    request: ToolRequest,
+    since: std::time::Instant,
+}
+
 enum UiEvent {
     Text(String),
     /// The provider started a reasoning stream: say so instead of looking frozen.
@@ -111,6 +117,10 @@ pub struct AgentRuntime {
     spent_usd: f64,
     /// The active profile sends images to the model.
     vision: bool,
+    /// A write/export/download/paste waiting for the approval card (R14).
+    pending_tool: Option<PendingTool>,
+    /// Tools the user allowed for the rest of this turn.
+    approved_tools: std::collections::HashSet<String>,
 }
 
 impl Default for AgentRuntime {
@@ -145,6 +155,8 @@ impl Default for AgentRuntime {
             last_steps: 0,
             spent_usd: 0.0,
             vision: false,
+            pending_tool: None,
+            approved_tools: std::collections::HashSet::new(),
         }
     }
 }
@@ -181,7 +193,7 @@ impl ToolHost for UiToolHost {
         if self.tool_tx.send(ToolRequest { name: name.to_string(), args: args.clone(), reply }).is_err() {
             return ToolEnvelope::err("no_ui", "the app is not answering tool calls");
         }
-        let envelope = match answer.recv_timeout(Duration::from_secs(120)) {
+        let envelope = match answer.recv_timeout(Duration::from_secs(330)) {
             Ok(envelope) => envelope,
             Err(_) => ToolEnvelope::err("no_ui", "the app did not answer the tool call in time"),
         };
@@ -237,7 +249,33 @@ impl EventSink for TeeSink<'_> {
     }
 }
 
+/// The agent as the right panel's tab (R22). The floating window is the expanded form.
+pub(crate) fn panel(app: &mut FigApp, ui: &mut egui::Ui) {
+    if !app.agent.provider_loaded {
+        load_provider(app);
+    }
+    drain_tools(app);
+    drain_events(app);
+    if app.agent.pending_tool.is_some() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    }
+    refresh_history_offer(app);
+    let actions = window::window_content(app, ui);
+    handle_actions(app, actions, ui.ctx());
+}
+
+/// The tab is the default home of the agent; the floating window is its expanded form.
+pub(crate) fn open_tab(app: &mut FigApp) {
+    app.agent.open = false;
+    app.ui.right_tab = crate::RightTab::Agent;
+    app.ui.right_width = app.ui.right_width.max(440.0);
+}
+
 pub fn show(app: &mut FigApp, ctx: &egui::Context) {
+    // The right tab owns the agent; do not draw the floating form beside it.
+    if app.ui.right_tab == crate::RightTab::Agent {
+        return;
+    }
     // A run outlives its window: keep answering its tool calls while it is closed, or the worker
     // would wait for the UI and the queued calls would land after the turn ended.
     if !app.agent.open && !app.agent.running {
@@ -248,6 +286,10 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context) {
     }
     drain_tools(app);
     drain_events(app);
+    if app.agent.pending_tool.is_some() {
+        // A closed panel still needs a tick to expire the card; the worker waits a little longer.
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+    }
     if !app.agent.open {
         return;
     }
@@ -270,6 +312,10 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context) {
     if !window_open {
         app.agent.open = false;
     }
+    handle_actions(app, actions, ctx);
+}
+
+fn handle_actions(app: &mut FigApp, actions: WindowActions, ctx: &egui::Context) {
     if actions.continue_history {
         adopt_history(app);
     }
@@ -282,29 +328,26 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context) {
     if actions.paste {
         attach_clipboard(app);
     }
-    if app.agent.running {
-        egui::Area::new(egui::Id::unique("agent_presence"))
-            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-18.0, 56.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(ui.visuals().panel_fill)
-                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                    .corner_radius(egui::CornerRadius::same(8))
-                    .inner_margin(egui::Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Spinner::new().size(12.0));
-                            ui.label("Agent is working…");
-                        });
-                    });
-            });
+    if (actions.allow_tool || actions.allow_tool_always)
+        && let Some(pending) = app.agent.pending_tool.take()
+    {
+        if actions.allow_tool_always {
+            app.agent.approved_tools.insert(pending.request.name.clone());
+        }
+        execute_tool(app, pending.request, true);
+    }
+    if actions.deny_tool {
+        deny_pending(app, "the user declined the action");
     }
     if actions.undo > 0 {
         app.agent.turn_undo = None;
         for _ in 0..actions.undo {
             let _ = app.run("edit.undo", serde_json::json!({}));
         }
+    }
+    if actions.expand {
+        app.agent.open = true;
+        app.ui.right_tab = crate::RightTab::Design;
     }
     if actions.run {
         start_run(app, ctx);
@@ -338,24 +381,60 @@ fn load_provider(app: &mut FigApp) {
 }
 
 fn drain_tools(app: &mut FigApp) {
-    let rt = &mut app.agent;
-    if let Ok(mut state) = rt.state.lock() {
+    // Check the five-minute card before the early return, so a closed panel still denies it.
+    let expired = app.agent.pending_tool.as_ref().is_some_and(|p| p.since.elapsed() > std::time::Duration::from_secs(300));
+    if expired {
+        deny_pending(app, "the approval card waited longer than five minutes");
+    }
+    if app.agent.pending_tool.is_some() {
+        return;
+    }
+    if let Ok(mut state) = app.agent.state.lock() {
         *state = figcraft_agent::tools::design_state(&mut app.session);
     }
-    let Some(rx) = rt.tool_rx.take() else {
+    let Some(rx) = app.agent.tool_rx.take() else {
         return;
     };
     while let Ok(request) = rx.try_recv() {
-        let session = std::mem::replace(&mut app.session, Session::empty());
-        let services = std::mem::take(&mut rt.services);
-        let mut host = SessionHost::from_parts(session, services);
-        let envelope = host.call(&request.name, &request.args);
-        let (session, services) = host.into_parts();
-        app.session = session;
-        rt.services = services;
-        let _ = request.reply.send(envelope);
+        if needs_approval(&request.name, &request.args) && !app.agent.approved_tools.contains(&request.name) {
+            app.agent.pending_tool = Some(PendingTool { request, since: std::time::Instant::now() });
+            break;
+        }
+        execute_tool(app, request, false);
     }
-    rt.tool_rx = Some(rx);
+    app.agent.tool_rx = Some(rx);
+}
+
+fn execute_tool(app: &mut FigApp, mut request: ToolRequest, approved: bool) {
+    if approved && let Value::Object(args) = &mut request.args {
+        args.insert("confirm".into(), Value::Bool(true));
+    }
+    let session = std::mem::replace(&mut app.session, Session::empty());
+    let services = std::mem::take(&mut app.agent.services);
+    let mut host = SessionHost::from_parts(session, services);
+    let envelope = host.call(&request.name, &request.args);
+    let (session, services) = host.into_parts();
+    app.session = session;
+    app.agent.services = services;
+    let _ = request.reply.send(envelope);
+}
+
+fn deny_pending(app: &mut FigApp, reason: &str) {
+    if let Some(pending) = app.agent.pending_tool.take() {
+        let _ = pending.request.reply.send(ToolEnvelope::err("denied", reason).with_hint("ask the user again only if they want to retry"));
+    }
+}
+
+/// Tools that write outside the document, download, or paste from the OS clipboard (R14).
+fn needs_approval(name: &str, args: &Value) -> bool {
+    if matches!(name, "save_file" | "export" | "export_assets" | "asset_download" | "clipboard_paste" | "file_write") {
+        return true;
+    }
+    // The same writes through `run_command` must not slip past the card.
+    name == "run_command"
+        && args.get("id").and_then(Value::as_str).is_some_and(|id| {
+            matches!(id, "file.save" | "file.saveAs" | "file.export" | "file.exportSvg" | "file.exportLayers" | "file.exportFramesPdf")
+        })
 }
 
 fn drain_events(app: &mut FigApp) {
@@ -421,6 +500,8 @@ fn on_event(app: &mut FigApp, event: UiEvent) {
             rt.stop = None;
             rt.interventions = None;
             rt.approval_tx = None;
+            rt.pending_tool = None;
+            rt.approved_tools.clear();
             rt.awaiting_cost = None;
             rt.turn_undo = Some((steps, app.session.ds().ok().map(|ds| ds.revision).unwrap_or(0)));
             rt.tool_rx = None;
@@ -612,6 +693,8 @@ fn start_run(app: &mut FigApp, ctx: &egui::Context) {
     rt.stop = Some(stop);
     rt.interventions = Some(interventions);
     rt.approval_tx = Some(approval_tx);
+    rt.pending_tool = None;
+    rt.approved_tools.clear();
     rt.awaiting_cost = None;
     rt.state = state;
 }

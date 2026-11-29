@@ -101,7 +101,7 @@ impl FigApp {
         let reqs = std::mem::take(&mut self.session.ui_requests);
         for r in reqs {
             match r.kind.as_str() {
-                "dialog.agent" => self.agent.open = true,
+                "dialog.agent" => crate::agent_panel::open_tab(self),
                 "dialog.about" => {
                     self.ui.about = true;
                     self.ui.about_tab = dialogs::AboutTab::About;

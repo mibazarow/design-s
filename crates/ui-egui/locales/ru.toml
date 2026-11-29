@@ -1841,6 +1841,13 @@ name = "Русский"
 "Search endpoint" = "Поисковый endpoint"
 "Optional: a SearXNG-compatible endpoint for websearch; webfetch and the browser work without it." = "Необязательно: SearXNG-совместимый endpoint для websearch; webfetch и браузер работают и без него."
 
+"The agent asks to run {tool}." = "Агент просит выполнить {tool}."
+"Allow" = "Разрешить"
+"Allow for this turn" = "Разрешить до конца хода"
+"Deny" = "Отклонить"
+
+"Expand the agent window" = "Развернуть окно агента"
+
 [commands]
 "align.bottom" = "Выровнять по нижнему краю"
 "align.hcenter" = "Выровнять центры по горизонтали"
