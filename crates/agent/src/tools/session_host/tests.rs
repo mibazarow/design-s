@@ -302,6 +302,68 @@ fn clipboard_paste_places_an_image_and_needs_confirmation() {
 }
 
 #[test]
+#[ignore = "needs Chrome and network"]
+fn a_public_page_is_copied() {
+    let mut host = SessionHost::new(Session::new());
+    let result = host.call("site_copy", &json!({"url": "https://www.wikipedia.org", "width": 1200}));
+    assert!(result.ok, "{}", result.to_text());
+    let path = std::env::temp_dir().join("design-s-wikipedia-copy.figcraft");
+    let saved = host.call("save_file", &json!({"path": path.to_string_lossy(), "confirm": true}));
+    assert!(saved.ok, "{}", saved.to_text());
+    println!("SAVED {}", path.display());
+    println!("SUMMARY {}", result.to_text());
+}
+
+#[test]
+#[ignore = "needs Chrome"]
+fn a_local_page_is_copied_into_editable_layers() {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("a request");
+        let mut request = [0u8; 4096];
+        let _ = socket.read(&mut request);
+        let html = r##"<!doctype html><html><head><title>Copy Test</title><style>
+          body{margin:0;background:#f4f1ea;font-family:Inter,sans-serif;color:#191713}
+          .nav{display:flex;gap:24px;padding:24px 64px;background:#fff;border-bottom:1px solid #e2ddd2}
+          .hero{padding:80px 64px;background:#fff}
+          h1{font-size:64px;line-height:1.05;margin:0 0 20px}
+          p{font-size:18px;line-height:1.5;max-width:520px;color:#6b655b}
+          .button{display:inline-block;margin-top:24px;padding:14px 22px;background:#b4552d;color:#fff8f0;border-radius:28px}
+          .banner{margin:24px 64px;padding:32px;border-radius:14px;background:linear-gradient(120deg,#1b1a17,#b4552d);color:#fff8f0}
+          .banner h2{font-size:34px;margin:0}
+          .card{display:grid;grid-template-columns:1fr 1fr;gap:24px;padding:40px 64px}
+          .tile{background:#fff;border-radius:12px;padding:24px}
+          img{border-radius:10px}
+        </style></head><body>
+          <div class="nav"><strong>NORTH</strong><span>Collection</span><span>Journal</span></div>
+          <section class="hero"><h1>Objects that earn their place.</h1><p>A short run of furniture and tools, made to be repaired rather than replaced.</p><a class="button">Browse the collection</a>
+          <svg width="40" height="40" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18" fill="#b4552d"/></svg>
+          <img width="80" height="80" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lY3l9wAAAABJRU5ErkJggg=="></section>
+          <div class="banner"><h2>Small batch, 2026</h2></div>
+          <div class="card"><div class="tile"><h2>Seating</h2><p>Two chairs and a bench.</p></div><div class="tile"><h2>Materials</h2><p>Oak, wool, steel.</p></div></div>
+        </body></html>"##;
+        let response =
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len());
+        let _ = socket.write_all(response.as_bytes());
+    });
+    let mut host = SessionHost::new(Session::new()).with_net(crate::net::FetchOptions { allow_private: true, ..Default::default() });
+    let result = host.call("site_copy", &json!({"url": format!("http://127.0.0.1:{port}/"), "width": 1200}));
+    assert!(result.ok, "{}", result.to_text());
+    assert!(result.data["nodes"].as_u64().unwrap_or(0) > 4, "{}", result.to_text());
+    let doc = host.session().doc().expect("a document");
+    let text: String =
+        doc.ids().filter_map(|id| doc.node(id)).filter_map(|node| node.kind.text()).map(|t| t.characters.clone()).collect::<Vec<_>>().join(" ");
+    assert!(text.contains("Objects that earn their place"), "copied text: {text}");
+    assert!(!doc.images.is_empty(), "the raster parts are in the file");
+    let path = std::env::temp_dir().join("design-s-site-copy-test.figcraft");
+    let saved = host.call("save_file", &json!({"path": path.to_string_lossy(), "confirm": true}));
+    assert!(saved.ok, "{}", saved.to_text());
+    println!("SAVED {}", path.display());
+}
+
+#[test]
 fn an_unknown_tool_is_refused_with_a_hint() {
     let mut host = SessionHost::new(Session::empty());
     let envelope = host.call("make_coffee", &json!({}));

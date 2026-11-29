@@ -507,7 +507,7 @@ fn browser_wants_image(call: &ToolCall) -> bool {
 }
 
 fn may_mutate(name: &str) -> bool {
-    matches!(name, "create_node" | "set_properties" | "delete_nodes" | "batch" | "run_command" | "undo" | "redo" | "asset_download")
+    matches!(name, "create_node" | "set_properties" | "delete_nodes" | "batch" | "run_command" | "undo" | "redo" | "asset_download" | "site_copy")
 }
 
 fn parse_arguments(arguments: &str) -> Result<Value, String> {

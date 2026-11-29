@@ -12,6 +12,7 @@ mod document;
 mod files;
 mod net;
 mod screenshot;
+mod site_copy;
 mod skills;
 
 #[cfg(test)]
@@ -331,6 +332,7 @@ impl ToolHost for SessionHost {
             "clipboard_write" => self.clipboard_write(args),
             "clipboard_paste" => self.clipboard_paste(args),
             "browser" => self.browser(args),
+            "site_copy" => self.site_copy(args),
             "webfetch" => self.webfetch(args),
             "websearch" => self.websearch(args),
             "asset_download" => self.asset_download(args),

@@ -26,3 +26,4 @@ pdf-extract = { workspace = true }
 regex = { workspace = true }
 url = { workspace = true }
 image = { workspace = true }
+figcraft-text = { path = "../text" }

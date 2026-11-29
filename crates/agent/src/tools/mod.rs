@@ -233,7 +233,7 @@ pub const CORE_TOOL_COUNT: usize = 16;
 /// The meta tool that turns groups on. It is always callable but is not one of the 16 design tools.
 pub const META_TOOLS: &[&str] = &["enable_tools"];
 
-/// The shipped tool catalog: 16 core design tools, the `enable_tools` meta tool and 16 grouped
+/// The shipped tool catalog: 16 core design tools, the `enable_tools` meta tool and 17 grouped
 /// tools (§4.3). Every tool here is implemented by the session host.
 pub fn default_catalog() -> Vec<ToolSpec> {
     use ToolGroup::*;
@@ -457,6 +457,17 @@ pub fn default_catalog() -> Vec<ToolSpec> {
                 "wait_ms": integer("Extra wait after load, default 0.")
             })),
         },
+        ToolSpec {
+            name: "site_copy",
+            description: "Mechanically transfer a rendered page the user owns into the document as a flat layout: editable text and solid shapes, pixel clips for images, backgrounds and hard elements. Use only when the user explicitly asks to copy/clone a site they own; for a reference use browser extract plus site-reference.",
+            group: Browser,
+            read_only: false,
+            parameters: object(json!({
+                "url": string("The page the user owns and asked to copy."),
+                "width": integer("Viewport width, default 1440."),
+                "wait_ms": integer("Extra wait after load, default 0.")
+            })),
+        },
         // net (R5)
         ToolSpec {
             name: "webfetch",
@@ -554,8 +565,8 @@ mod tests {
         let core = specs.iter().filter(|s| s.group.is_core()).count();
         assert_eq!(core, CORE_TOOL_COUNT + META_TOOLS.len());
         let grouped = specs.iter().filter(|s| !s.group.is_core()).count();
-        assert_eq!(grouped, 16);
-        assert_eq!(specs.len(), 32 + META_TOOLS.len());
+        assert_eq!(grouped, 17);
+        assert_eq!(specs.len(), 33 + META_TOOLS.len());
     }
 
     #[test]

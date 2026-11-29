@@ -25,6 +25,8 @@
 pub mod attachments;
 pub mod audit;
 pub mod browser;
+pub mod capture;
+mod cdp;
 pub mod context;
 pub mod files;
 pub mod hash;
@@ -38,6 +40,7 @@ pub mod run;
 pub mod settings;
 pub mod skills;
 pub mod tools;
+mod ws;
 
 pub use attachments::{
     Attachment, AttachmentError, AttachmentKind, AttachmentPrompt, Attachments, MAX_ATTACHED_TEXT_BYTES, MAX_ATTACHMENT_BYTES, format_bytes,

@@ -9,6 +9,16 @@ A site is a reference, not a file to clone. Take its system — proportions, pal
 section order — and make something original with the user's content. Never copy its copy, logo,
 trademark or unlicensed images.
 
+## Two modes: reference or full copy
+
+- **Reference** (the default): take the system and make something new with the user's content.
+- **Full copy**: only when the user says the site is theirs and explicitly asks for a copy or to
+  transfer the page into the canvas. Then use `site_copy` — it lays the rendered page down
+  mechanically instead of redrawing it by eye. Say what became editable text/shapes and what stayed
+  a pixel clip. Never run it on a site the user has not said they own.
+
+The rest of this skill is the reference workflow.
+
 ## Get the page
 
 1. Turn on the tools for this run: `enable_tools` with `["browser", "net"]`.

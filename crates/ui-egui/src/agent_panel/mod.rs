@@ -525,7 +525,7 @@ fn outcome_text(outcome: &RunOutcome, steps: usize, tokens: u64, cost: f64) -> S
 }
 
 fn may_mutate(name: &str) -> bool {
-    matches!(name, "create_node" | "set_properties" | "delete_nodes" | "batch" | "run_command" | "undo" | "redo" | "asset_download")
+    matches!(name, "create_node" | "set_properties" | "delete_nodes" | "batch" | "run_command" | "undo" | "redo" | "asset_download" | "site_copy")
 }
 
 fn save_history(app: &mut FigApp, prompt: &str, added: &[Message], outcome: &RunOutcome, cost: f64) {
