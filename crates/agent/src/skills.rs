@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn the_library_matches_the_spec_levels() {
         let library = SkillLibrary::embedded();
-        assert_eq!(library.len(), 86);
+        assert_eq!(library.len(), 87);
         assert_eq!(library.core().count(), 24);
         assert_eq!(library.entries().iter().filter(|e| e.manual_only).count(), 17);
     }

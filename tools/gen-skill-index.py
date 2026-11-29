@@ -35,7 +35,7 @@ GROUPS = {
  'design-code':'system','migrate-design-system':'system','token-build':'system','design-qa':'critique',
  'data-dashboard':'canvas','design-component':'component','observe':'process','redesign':'direction',
  'scaffold-project':'process','governance':'process','gate':'process','apply-aesthetic':'direction',
- 'design-screen':'screen','design-review':'critique','ship':'process','critique':'critique',
+ 'design-screen':'screen','design-review':'critique','ship':'process','critique':'critique','site-reference':'system',
  'a11y-audit':'accessibility','performance':'quality','design-doctrine':'doctrine',
  'grill-me':'process','image-to-code':'direction','brandkit':'system',
 }

@@ -13,6 +13,7 @@ Every vendored skill, with the commit it was taken from.
 | `plugin87/` | https://github.com/plugin87/ux-ui-agent-skills | MIT | `d0ee2fa38edea5eba0b3d3a4a43f6b7e9ab923a6` | 26 |
 | `impeccable/` | https://github.com/pbakaus/impeccable | Apache-2.0 | `2fc5e1459efbbf06d92c7306517c286bf12490cf` | 1 |
 | `vercel/` | https://github.com/vercel-labs/web-interface-guidelines | MIT | `434b7f91364665f2f733b310ec54809bf8f37937` | 1 |
+| `design-s/` | Original, written for DESIGN-S | Same as DESIGN-S | — | 1 |
 
 Each skill folder carries its own `PROVENANCE.md` with the upstream path and the list of
 files copied. `cargo xtask assets` accepts a file under `design-skills/` when an ancestor

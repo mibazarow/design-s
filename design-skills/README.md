@@ -1,6 +1,6 @@
 # Design skills
 
-The agent's built-in design knowledge: **86 skills from nine permissive open-source collections**,
+The agent's built-in design knowledge: **87 skills: 86 from nine permissive open-source collections and one original skill**,
 vendored here so they work offline and cannot change under us.
 
 Read [`SOURCES.md`](SOURCES.md) for the repositories, commits and licences, and
