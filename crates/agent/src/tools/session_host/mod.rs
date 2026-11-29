@@ -6,9 +6,11 @@
 //! public inspection API.
 
 mod audit;
+mod browser;
 mod clipboard;
 mod document;
 mod files;
+mod net;
 mod screenshot;
 mod skills;
 
@@ -47,6 +49,10 @@ pub struct HostServices {
     pub loaded: LoadedSkills,
     pub files: FileTools,
     pub clipboard: Option<Box<dyn Clipboard>>,
+    /// Network policy for `webfetch`, `websearch`, `asset_download` and the browser (R5).
+    pub net: crate::net::FetchOptions,
+    /// The SearXNG-compatible endpoint `websearch` uses; none means search is unavailable.
+    pub search_base: Option<String>,
     pub notes: Vec<String>,
 }
 
@@ -58,6 +64,8 @@ impl Default for HostServices {
             loaded: LoadedSkills::new(),
             files: FileTools::default(),
             clipboard: None,
+            net: crate::net::FetchOptions::default(),
+            search_base: None,
             notes: Vec::new(),
         }
     }
@@ -100,6 +108,18 @@ impl SessionHost {
 
     pub fn with_clipboard(mut self, clipboard: Box<dyn Clipboard>) -> Self {
         self.services.clipboard = Some(clipboard);
+        self
+    }
+
+    /// Network policy for the outbound tools; tests allow loopback, the product does not (R5).
+    pub fn with_net(mut self, options: crate::net::FetchOptions) -> Self {
+        self.services.net = options;
+        self
+    }
+
+    /// The SearXNG-compatible endpoint `websearch` uses (R5).
+    pub fn with_search_base(mut self, base: impl Into<String>) -> Self {
+        self.services.search_base = Some(base.into());
         self
     }
 
@@ -265,6 +285,10 @@ impl ToolHost for SessionHost {
             "file_list" => self.services.files.list(args),
             "clipboard_read" => self.clipboard_read(),
             "clipboard_write" => self.clipboard_write(args),
+            "browser" => self.browser(args),
+            "webfetch" => self.webfetch(args),
+            "websearch" => self.websearch(args),
+            "asset_download" => self.asset_download(args),
             "list_commands" => self.list_commands(args),
             "open_file" => self.open_file(args),
             "save_file" => self.save_file(args),

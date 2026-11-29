@@ -239,6 +239,18 @@ fn an_export_without_a_path_writes_next_to_the_document() {
 }
 
 #[test]
+#[ignore = "needs network"]
+fn an_image_url_is_downloaded_and_placed() {
+    let mut host = SessionHost::new(Session::new());
+    let result = host.call(
+        "asset_download",
+        &json!({"url": "https://www.google.com/images/branding/googlelogo/2x/googlelogo_color_92x30dp.png", "confirm": true}),
+    );
+    assert!(result.ok, "{}", result.to_text());
+    assert!(!host.session().doc().expect("a document").images.is_empty(), "the picture is in the file");
+}
+
+#[test]
 fn an_unknown_tool_is_refused_with_a_hint() {
     let mut host = SessionHost::new(Session::empty());
     let envelope = host.call("make_coffee", &json!({}));

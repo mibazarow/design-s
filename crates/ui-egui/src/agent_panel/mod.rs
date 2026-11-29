@@ -315,8 +315,10 @@ fn load_provider(app: &mut FigApp) {
     let mut label = String::new();
     let mut vision = false;
     let mut roots = Vec::new();
+    let mut search_base = None;
     if let Some(dir) = app.services.config_dir() {
         let settings = AgentSettings::load_from(&AgentSettings::path_in(&dir));
+        search_base = settings.search_base.clone();
         if let Ok(profile) = settings.active_profile() {
             let window = profile.window();
             let context = if window >= 1000 { format!("{}k", window / 1000) } else { window.to_string() };
@@ -329,6 +331,7 @@ fn load_provider(app: &mut FigApp) {
     rt.provider_label = label;
     rt.vision = vision;
     rt.provider_loaded = true;
+    rt.services.search_base = search_base;
     for root in roots {
         rt.services.files.roots.add_user_folder(root);
     }
@@ -465,7 +468,7 @@ fn outcome_text(outcome: &RunOutcome, steps: usize, tokens: u64, cost: f64) -> S
 }
 
 fn may_mutate(name: &str) -> bool {
-    matches!(name, "create_node" | "set_properties" | "delete_nodes" | "batch" | "run_command" | "undo" | "redo")
+    matches!(name, "create_node" | "set_properties" | "delete_nodes" | "batch" | "run_command" | "undo" | "redo" | "asset_download")
 }
 
 fn save_history(app: &mut FigApp, prompt: &str, added: &[Message], outcome: &RunOutcome, cost: f64) {

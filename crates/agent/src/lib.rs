@@ -24,11 +24,13 @@
 
 pub mod attachments;
 pub mod audit;
+pub mod browser;
 pub mod context;
 pub mod files;
 pub mod hash;
 pub mod history;
 pub mod journal;
+pub mod net;
 pub mod project;
 pub mod provider;
 pub mod render;

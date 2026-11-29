@@ -161,6 +161,9 @@ fn agent(a: &AgentArgs, io: &mut Io) -> CliResult<i32> {
     let doc = files::load(&a.file, io)?;
     let document_path = std::path::PathBuf::from(&a.file);
     let mut host = SessionHost::new(figcraft_engine::Session::with_document(doc)).with_renderer(Box::new(figcraft_agent::render::render_png));
+    if let Some(base) = &a.search_base {
+        host = host.with_search_base(base.clone());
+    }
     // The file the turn edits is the document's path: saves and exports default next to it, and the
     // context block names the real file.
     if let Ok(ds) = host.session_mut().ds_mut() {

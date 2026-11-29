@@ -21,6 +21,7 @@ struct State {
     vision: bool,
     input_price: String,
     output_price: String,
+    search_base: String,
     status: String,
     models: Vec<ModelInfo>,
     context_note: String,
@@ -38,6 +39,7 @@ impl Default for State {
             vision: false,
             input_price: String::new(),
             output_price: String::new(),
+            search_base: String::new(),
             status: String::new(),
             models: Vec::new(),
             context_note: String::new(),
@@ -66,17 +68,19 @@ pub fn show(app: &mut FigApp, ctx: &Context) {
         return;
     }
     if !state.loaded {
-        if let Some(dir) = app.services.config_dir()
-            && let Some(profile) = AgentSettings::load_active(&dir)
-        {
-            state.base_url = profile.base_url.clone();
-            state.model = profile.default_model.clone();
-            state.key = profile.api_key.expose().to_string();
-            state.window = profile.window();
-            state.vision = profile.supports_vision;
-            state.input_price = profile.input_usd_per_mtok.map(|price| price.to_string()).unwrap_or_default();
-            state.output_price = profile.output_usd_per_mtok.map(|price| price.to_string()).unwrap_or_default();
-            state.context_note = format!("Saved context window: {}", state.window);
+        if let Some(dir) = app.services.config_dir() {
+            let settings = AgentSettings::load_from(&AgentSettings::path_in(&dir));
+            state.search_base = settings.search_base.clone().unwrap_or_default();
+            if let Ok(profile) = settings.active_profile() {
+                state.base_url = profile.base_url.clone();
+                state.model = profile.default_model.clone();
+                state.key = profile.api_key.expose().to_string();
+                state.window = profile.window();
+                state.vision = profile.supports_vision;
+                state.input_price = profile.input_usd_per_mtok.map(|price| price.to_string()).unwrap_or_default();
+                state.output_price = profile.output_usd_per_mtok.map(|price| price.to_string()).unwrap_or_default();
+                state.context_note = format!("Saved context window: {}", state.window);
+            }
         }
         state.loaded = true;
     }
@@ -136,6 +140,13 @@ pub fn show(app: &mut FigApp, ctx: &Context) {
             ui.add(egui::TextEdit::singleline(&mut state.input_price).desired_width(70.0).hint_text(tr("input")));
             ui.add(egui::TextEdit::singleline(&mut state.output_price).desired_width(70.0).hint_text(tr("output")));
             ui.label(RichText::new(tr("Optional: shows the turn's cost and enables the budget stop.")).small().weak());
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr("Search endpoint"));
+            ui.add(egui::TextEdit::singleline(&mut state.search_base).desired_width(330.0).hint_text("https://searxng.example"));
+            ui.label(
+                RichText::new(tr("Optional: a SearXNG-compatible endpoint for websearch; webfetch and the browser work without it.")).small().weak(),
+            );
         });
         if ui.button("Save provider").clicked() {
             save(app, &mut state);
@@ -231,6 +242,8 @@ fn save(app: &mut FigApp, state: &mut State) {
     }
     let path = AgentSettings::path_in(&dir);
     let mut settings = AgentSettings::load_from(&path);
+    let search = state.search_base.trim();
+    settings.search_base = (!search.is_empty()).then(|| search.to_string());
     if let Err(error) = settings.profiles.replace_active(profile) {
         state.status = error.to_string();
         return;

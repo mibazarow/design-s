@@ -175,8 +175,9 @@ pub struct AgentLoop<'a> {
     verified: bool,
     verify_nudges: usize,
     /// The last screenshot, sent with the next request as an image part. Cleared by an edit, so
-    /// the model never looks at a picture of an older document.
-    latest_image: Option<Image>,
+    /// the model never looks at a picture of an older document. The note says whether it is the
+    /// document or a web page.
+    latest_image: Option<(Image, &'static str)>,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -335,12 +336,19 @@ impl<'a> AgentLoop<'a> {
                 let mut envelope = self.execute_call(call);
                 // A rendered picture is data, not text: pull it out before the result is serialized
                 // so the model pays for an image part, not for a wall of base64.
-                let image = if call.name == "screenshot" { envelope.take_image() } else { None };
+                let wants_image = call.name == "screenshot" || (call.name == "browser" && browser_wants_image(call));
+                let image = if wants_image { envelope.take_image() } else { None };
                 if envelope.ok {
                     if call.name == "screenshot" {
                         self.verified = self.config.vision && image.is_some();
                         if self.verified {
-                            self.latest_image = image;
+                            self.latest_image = image.map(|image| (image, DOCUMENT_IMAGE_NOTE));
+                        }
+                    } else if call.name == "browser" {
+                        if self.config.vision
+                            && let Some(image) = image
+                        {
+                            self.latest_image = Some((image, BROWSER_IMAGE_NOTE));
                         }
                     } else if call.name == "design_audit" {
                         self.verified = true;
@@ -391,11 +399,8 @@ impl<'a> AgentLoop<'a> {
         {
             messages.push(Message::user(block));
         }
-        if let Some(image) = &self.latest_image {
-            messages.push(Message::user_with_images(
-                "The latest screenshot of the document is attached. It shows the document as it was after the last edit checked.",
-                vec![image.clone()],
-            ));
+        if let Some((image, note)) = &self.latest_image {
+            messages.push(Message::user_with_images(*note, vec![image.clone()]));
         }
         let tools = self.registry.schemas();
         let mut request = ChatRequest::new(self.config.model.clone(), messages);
@@ -441,7 +446,8 @@ impl<'a> AgentLoop<'a> {
                     enabled.push(name.to_string());
                 }
                 _ => {
-                    return ToolEnvelope::err("unknown_group", format!("no group named {name}")).with_hint("groups: document, clipboard, files");
+                    return ToolEnvelope::err("unknown_group", format!("no group named {name}"))
+                        .with_hint("groups: document, clipboard, files, net, browser");
                 }
             }
         }
@@ -488,8 +494,20 @@ impl<'a> AgentLoop<'a> {
 }
 
 /// A tool whose success can change the document, so the turn owes a screenshot afterwards (R15).
+const DOCUMENT_IMAGE_NOTE: &str = "The latest screenshot of the document is attached. It shows the document as it was after the last edit checked.";
+const BROWSER_IMAGE_NOTE: &str =
+    "The last browser screenshot is attached. It is the web page, not the document; use it as a reference, not as proof that the document changed.";
+
+/// A browser call returns a picture for `open`, `screenshot` and `extract`, but not `text`.
+fn browser_wants_image(call: &ToolCall) -> bool {
+    parse_arguments(&call.arguments)
+        .ok()
+        .and_then(|args| args.get("action").and_then(Value::as_str).map(|action| !action.eq_ignore_ascii_case("text")))
+        .unwrap_or(true)
+}
+
 fn may_mutate(name: &str) -> bool {
-    matches!(name, "create_node" | "set_properties" | "delete_nodes" | "batch" | "run_command" | "undo" | "redo")
+    matches!(name, "create_node" | "set_properties" | "delete_nodes" | "batch" | "run_command" | "undo" | "redo" | "asset_download")
 }
 
 fn parse_arguments(arguments: &str) -> Result<Value, String> {
@@ -594,7 +612,7 @@ mod tests {
             if let Ok(mut calls) = self.calls.lock() {
                 calls.push((name.to_string(), args.clone()));
             }
-            if name == "screenshot" {
+            if name == "screenshot" || (name == "browser" && args.get("action").and_then(Value::as_str) != Some("text")) {
                 return ToolEnvelope::ok(json!({
                     "image": {"media_type": "image/png", "data": "iVBORw0KGgo="},
                     "bytes": 8,
@@ -810,6 +828,23 @@ mod tests {
         let second = &requests[1];
         assert!(second.iter().any(|m| m.role == crate::provider::Role::User && !m.images.is_empty()), "the image part is in the second request");
         assert!(!second.iter().any(|m| m.text.contains("iVBORw0KGgo")), "base64 never reaches the text");
+    }
+
+    #[test]
+    fn a_browser_view_is_attached_for_the_next_request() {
+        let provider = Scripted::new(vec![
+            call_response("c0", "enable_tools", "{\"groups\":[\"browser\"]}"),
+            call_response("c1", "browser", "{\"action\":\"open\",\"url\":\"https://example.com\"}"),
+            text_response("the site uses a serif display face"),
+        ]);
+        let mut host = Host::default();
+        let mut agent = AgentLoop::new(&provider, &mut host, default_registry(), "system", Budget::for_window(128_000), config());
+        agent.transcript_mut().push(Message::user("look at example.com"));
+        assert_eq!(agent.run(), RunOutcome::Done { steps: 3 });
+        let requests = provider.requests();
+        let last = requests.last().expect("a request");
+        assert!(last.iter().any(|m| !m.images.is_empty() && m.text.contains("browser")), "the browser picture is attached with its own note");
+        assert!(!requests.iter().any(|r| r.iter().any(|m| m.text.contains("iVBORw0KGgo"))), "base64 stays out of text");
     }
 
     #[test]

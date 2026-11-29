@@ -23,3 +23,5 @@ toml = { workspace = true }
 zip = { workspace = true }
 quick-xml = { workspace = true }
 pdf-extract = { workspace = true }
+regex = { workspace = true }
+url = { workspace = true }

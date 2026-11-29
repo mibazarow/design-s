@@ -21,6 +21,9 @@ pub struct AgentSettings {
     pub show_journal: bool,
     /// Folders the user added to the agent's file access (R27), as absolute paths.
     pub file_roots: Vec<String>,
+    /// The SearXNG-compatible endpoint `websearch` uses (R5). None: search is unavailable.
+    #[serde(default)]
+    pub search_base: Option<String>,
 }
 
 impl AgentSettings {

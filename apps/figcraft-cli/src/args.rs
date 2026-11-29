@@ -225,6 +225,9 @@ pub struct AgentArgs {
     /// The model accepts images: screenshots are attached to the request (FIGCRAFT_AGENT_VISION)
     #[arg(long, env = "FIGCRAFT_AGENT_VISION")]
     pub vision: bool,
+    /// A SearXNG-compatible endpoint for websearch (FIGCRAFT_SEARCH_BASE)
+    #[arg(long, env = "FIGCRAFT_SEARCH_BASE", value_name = "URL")]
+    pub search_base: Option<String>,
     /// Print the run journal (token counts and cost) to stderr
     #[arg(long)]
     pub journal: bool,
