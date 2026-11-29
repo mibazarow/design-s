@@ -233,7 +233,7 @@ pub const CORE_TOOL_COUNT: usize = 16;
 /// The meta tool that turns groups on. It is always callable but is not one of the 16 design tools.
 pub const META_TOOLS: &[&str] = &["enable_tools"];
 
-/// The shipped tool catalog: 16 core design tools, the `enable_tools` meta tool and 17 grouped
+/// The shipped tool catalog: 16 core design tools, the `enable_tools` meta tool and 18 grouped
 /// tools (§4.3). Every tool here is implemented by the session host.
 pub fn default_catalog() -> Vec<ToolSpec> {
     use ToolGroup::*;
@@ -387,6 +387,21 @@ pub fn default_catalog() -> Vec<ToolSpec> {
             parameters: object(json!({"groups": {"type": "array", "items": {"type": "string"}, "description": "Group names."}})),
         },
         // document
+        ToolSpec {
+            name: "create_screen",
+            description: "Create a screen frame with named Header, Hero, Content and Footer sections. Use it to start a page with a readable layer tree; build the real content inside those sections.",
+            group: Document,
+            read_only: false,
+            parameters: object(json!({
+                "kind": string("desktop (default) or phone."),
+                "name": string("Screen name, e.g. 'Coffee / desktop'."),
+                "width": {"type": "number", "description": "Default 1440 desktop, 390 phone."},
+                "height": {"type": "number", "description": "Default 900 desktop, 844 phone."},
+                "x": {"type": "number", "description": "Page position."},
+                "y": {"type": "number", "description": "Page position."},
+                "background": string("Surface colour, default #FFFFFF.")
+            })),
+        },
         ToolSpec {
             name: "export",
             description: "Write a PNG, JPG, SVG, PDF, WebP, XML or .fig copy of the page, selection or a frame to a file. Without a path the file is written next to the document under its name. Exports write outside the document, so confirm: true is required after asking the user (R14).",
@@ -565,8 +580,8 @@ mod tests {
         let core = specs.iter().filter(|s| s.group.is_core()).count();
         assert_eq!(core, CORE_TOOL_COUNT + META_TOOLS.len());
         let grouped = specs.iter().filter(|s| !s.group.is_core()).count();
-        assert_eq!(grouped, 17);
-        assert_eq!(specs.len(), 33 + META_TOOLS.len());
+        assert_eq!(grouped, 18);
+        assert_eq!(specs.len(), 34 + META_TOOLS.len());
     }
 
     #[test]

@@ -210,6 +210,19 @@ fn a_batch_and_run_command_normalise_line_height_too() {
 }
 
 #[test]
+fn create_screen_makes_named_sections() {
+    let mut host = SessionHost::new(Session::new());
+    let result = host.call("create_screen", &json!({"name": "Coffee / desktop"}));
+    assert!(result.ok, "{}", result.to_text());
+    let doc = host.session().doc().expect("a document");
+    let names: Vec<String> = doc.ids().filter_map(|id| doc.node(id)).map(|n| n.name.clone()).collect();
+    assert!(names.iter().any(|n| n == "Coffee / desktop"));
+    for section in ["Header", "Hero", "Content", "Footer"] {
+        assert!(names.iter().any(|n| n == &format!("Coffee / desktop / {section}")), "{names:?}");
+    }
+}
+
+#[test]
 fn a_file_write_needs_a_path_and_confirmation() {
     let mut host = SessionHost::new(Session::new());
     let no_confirm = host.call("save_file", &json!({"path": "/tmp/x.figcraft"}));

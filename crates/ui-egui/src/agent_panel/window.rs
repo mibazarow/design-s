@@ -174,6 +174,31 @@ pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActio
         a11y::status(&response, &text, tr("Attachment status"));
     }
     ui.add_space(4.0);
+    if let Some(path) = app.session.ds().ok().and_then(|ds| ds.path.clone())
+        && let Some(dir) = app.services.config_dir()
+    {
+        let store = figcraft_agent::history::HistoryStore::new(dir.join("history"));
+        let records = store.load(std::path::Path::new(&path));
+        if !records.is_empty() {
+            egui::CollapsingHeader::new(tr("Past turns")).id_salt("agent_past_turns").show(ui, |ui| {
+                for record in records.iter().rev().take(5) {
+                    let prompt: String = record.prompt.chars().take(120).collect();
+                    let answer: String = record.answer.chars().take(180).collect();
+                    ui.label(RichText::new(format!("{} · {}", record.time, prompt)).small().strong());
+                    if !answer.trim().is_empty() {
+                        ui.label(RichText::new(answer).small().weak());
+                    }
+                    ui.add_space(4.0);
+                }
+                let cont = ui.button(tr("Continue last conversation"));
+                a11y::named_button(&cont, tr("Continue last conversation"));
+                if cont.clicked() {
+                    rt.prompt = "Continue the previous conversation.".into();
+                    actions.run = true;
+                }
+            });
+        }
+    }
     let prompt_id = ui.make_persistent_id("agent_prompt_field");
     let prompt_focused = ui.memory(|memory| memory.has_focus(prompt_id));
     // Enter sends; Shift+Enter falls through to the text field as a new line. While a turn runs,

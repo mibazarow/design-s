@@ -1848,6 +1848,9 @@ name = "Русский"
 
 "Remove" = "Удалить"
 
+"Past turns" = "Прошлые ходы"
+"Continue last conversation" = "Продолжить прошлый диалог"
+
 [commands]
 "align.bottom" = "Выровнять по нижнему краю"
 "align.hcenter" = "Выровнять центры по горизонтали"

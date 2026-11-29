@@ -8,6 +8,7 @@
 mod audit;
 mod browser;
 mod clipboard;
+mod design;
 mod document;
 mod files;
 mod net;
@@ -314,6 +315,7 @@ impl ToolHost for SessionHost {
             "batch" => self.batch(args),
             "run_command" => self.run_command(args),
             "describe_command" => self.describe_command(args),
+            "create_screen" => self.create_screen(args),
             "select" => self.select(args),
             "undo" => self.run("edit.undo", &json!({})),
             "redo" => self.run("edit.redo", &json!({})),

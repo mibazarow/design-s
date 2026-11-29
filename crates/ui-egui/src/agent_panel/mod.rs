@@ -392,15 +392,21 @@ fn deny_pending(app: &mut FigApp, reason: &str) {
 }
 
 /// Tools that write outside the document, download, or paste from the OS clipboard (R14).
+fn is_write_command(id: &str) -> bool {
+    matches!(id, "file.save" | "file.saveAs" | "file.export" | "file.exportSvg" | "file.exportLayers" | "file.exportFramesPdf")
+}
+
 fn needs_approval(name: &str, args: &Value) -> bool {
     if matches!(name, "save_file" | "export" | "export_assets" | "asset_download" | "clipboard_paste" | "file_write") {
         return true;
     }
-    // The same writes through `run_command` must not slip past the card.
-    name == "run_command"
-        && args.get("id").and_then(Value::as_str).is_some_and(|id| {
-            matches!(id, "file.save" | "file.saveAs" | "file.export" | "file.exportSvg" | "file.exportLayers" | "file.exportFramesPdf")
-        })
+    // The same writes through `run_command` or a batch must not slip past the card.
+    name == "run_command" && args.get("id").and_then(Value::as_str).is_some_and(is_write_command)
+        || name == "batch"
+            && args
+                .get("commands")
+                .and_then(Value::as_array)
+                .is_some_and(|commands| commands.iter().any(|c| c.get("command").and_then(Value::as_str).is_some_and(is_write_command)))
 }
 
 fn drain_events(app: &mut FigApp) {
