@@ -34,3 +34,19 @@ impl Clipboard for SystemClipboard {
         clipboard.set_image(image).map_err(|error| error.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs a desktop clipboard"]
+    fn an_image_round_trips_through_the_system_clipboard() {
+        let mut clipboard = SystemClipboard;
+        let pixels = vec![255u8; 2 * 2 * 4];
+        clipboard.write_image(2, 2, &pixels).expect("write an image");
+        let (width, height, bytes) = clipboard.read_image().expect("read it back").expect("an image");
+        assert_eq!((width, height), (2, 2));
+        assert_eq!(bytes.len(), pixels.len());
+    }
+}
