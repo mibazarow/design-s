@@ -183,7 +183,6 @@ fn main_toolbar(app: &mut FigApp, ui: &mut Ui, canvas: Rect, t: &Tokens, board: 
     }
     ui.set_clip_rect(outer_clip);
     crate::canvas::ink_bar::show(app, ui, rect);
-    agent_button(app, ui, canvas, rect, t);
 }
 
 /// How far the buttons of a pill `width` wide drawn at `rect` are scrolled: wider than the pill (a
@@ -327,22 +326,6 @@ fn pick_mode(app: &mut FigApp, i: usize) {
         }
         2 => app.ui.right_tab = crate::RightTab::Prototype,
         _ => app.ui.right_tab = crate::RightTab::Inspect,
-    }
-}
-
-/// The floating agent button at the bottom right of the canvas: a chat bubble that opens the panel.
-fn agent_button(app: &mut FigApp, ui: &mut Ui, canvas: Rect, pill: Rect, t: &Tokens) {
-    let mut hr = Rect::from_center_size(pos2(canvas.max.x - 32.0, canvas.max.y - 32.0), vec2(32.0, 32.0));
-    // Above the pill when they'd overlap (a narrow window).
-    if hr.intersects(pill) {
-        hr = hr.translate(vec2(0.0, -(pill.height() + 12.0)));
-    }
-    let resp = ui.interact(hr, ui.scope_id().with("agent"), Sense::click()).tip(tr("Agent"));
-    ui.painter().circle_filled(hr.center() + vec2(0.0, 1.0), 17.0, Color32::from_black_alpha(20));
-    ui.painter().circle_filled(hr.center(), 16.0, t.panel);
-    crate::icons::paint(ui.painter(), hr.shrink(8.0), crate::icons::Icon::Comment, t.text);
-    if resp.clicked() {
-        crate::agent_panel::open_tab(app);
     }
 }
 

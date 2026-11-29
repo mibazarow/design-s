@@ -1848,6 +1848,8 @@ name = "Русский"
 
 "Expand the agent window" = "Развернуть окно агента"
 
+"Open the agent" = "Открыть агента"
+
 [commands]
 "align.bottom" = "Выровнять по нижнему краю"
 "align.hcenter" = "Выровнять центры по горизонтали"

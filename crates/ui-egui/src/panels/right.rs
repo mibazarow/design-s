@@ -128,8 +128,27 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
     let x = if app.ui.mirrored { edge.max.x } else { edge.min.x };
     ui.painter().vline(x, edge.y_range(), Stroke::new(1.0, t.border));
     let w = ui.available_width();
-    // Top bar: present.
+    // Top bar: agent and present.
     let (top, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
+    let agent = Rect::from_min_size(pos2(top.min.x + 8.0, top.center().y - 13.0), vec2(88.0, 26.0));
+    let agent_resp = ui.interact(agent, ui.scope_id().with("agent_open"), Sense::click()).tip(tr("Open the agent"));
+    a11y::button(&agent_resp, tr("Agent"));
+    let agent_active = app.ui.right_tab == RightTab::Agent;
+    if agent_active || agent_resp.hovered() {
+        ui.painter().rect_filled(agent, CornerRadius::same(5), t.hover);
+    }
+    let icon_rect = Rect::from_center_size(pos2(agent.min.x + 15.0, agent.center().y), vec2(14.0, 14.0));
+    icons::paint(ui.painter(), icon_rect, Icon::Comment, if agent_active { t.accent_text } else { t.icon });
+    ui.painter().text(
+        pos2(agent.min.x + 28.0, agent.center().y),
+        Align2::LEFT_CENTER,
+        tr("Agent"),
+        semibold(12.0),
+        if agent_active { t.accent_text } else { t.text },
+    );
+    if agent_resp.clicked() {
+        crate::agent_panel::open_tab(app);
+    }
     // Play presents; its chevron opens the play menu (present, or preview in a pane).
     let play = Rect::from_min_size(pos2(top.max.x - 14.0 - 42.0, top.center().y - 14.0), vec2(42.0, 28.0));
     let (tri_r, chev_r) =
