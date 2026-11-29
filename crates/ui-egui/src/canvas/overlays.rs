@@ -44,6 +44,7 @@ pub(super) fn overlays(app: &FigApp, painter: &egui::Painter, t: &Tokens) -> Vec
             labels.push((*c, q.map(|p| app.to_page(p))));
         }
     }
+    agent_presence(app, painter, &doc, ds.uid);
     // Prototype connections.
     crate::proto_canvas::draw(app, painter);
     // Hover outline (measuring outlines the measured box in red instead).
@@ -180,6 +181,26 @@ pub(super) fn overlays(app: &FigApp, painter: &egui::Painter, t: &Tokens) -> Vec
 pub(crate) const PIXEL_GRID: Color32 = Color32::from_rgba_unmultiplied_const(190, 190, 190, 51);
 
 /// Pixel grid at high zoom.
+/// Where the agent last worked: its layers outlined in the accent and named at the top one, for
+/// the short linger after a command (R22, R38).
+fn agent_presence(app: &FigApp, painter: &egui::Painter, doc: &Document, uid: u64) {
+    let Some(presence) = app.session.agent_presence_at(web_time::Instant::now()) else { return };
+    if presence.doc != uid || presence.layers.is_empty() {
+        return;
+    }
+    let mut labelled = false;
+    for id in &presence.layers {
+        if let Some(q) = node_quad(app, doc, *id) {
+            quad(painter, q, stroke(accent(painter), 2.0));
+            if !labelled {
+                let top = q.iter().copied().reduce(|a, b| pos2(a.x.min(b.x), a.y.min(b.y))).unwrap_or(q[0]);
+                painter.text(top + vec2(0.0, -4.0), Align2::LEFT_BOTTOM, &presence.name, semibold(11.0), accent(painter));
+                labelled = true;
+            }
+        }
+    }
+}
+
 fn pixel_grid(app: &FigApp, painter: &egui::Painter) {
     let r = app.canvas.rect;
     let p0 = app.to_page(r.min);

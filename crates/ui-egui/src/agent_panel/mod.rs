@@ -117,6 +117,8 @@ pub struct AgentRuntime {
     spent_usd: f64,
     /// The active profile sends images to the model.
     vision: bool,
+    /// The last turn ended at a fuse or a stop; the user can continue from the same transcript.
+    can_continue: bool,
     /// A write/export/download/paste waiting for the approval card (R14).
     pending_tool: Option<PendingTool>,
     /// Tools the user allowed for the rest of this turn.
@@ -155,6 +157,7 @@ impl Default for AgentRuntime {
             last_steps: 0,
             spent_usd: 0.0,
             vision: false,
+            can_continue: false,
             pending_tool: None,
             approved_tools: std::collections::HashSet::new(),
         }
@@ -486,6 +489,10 @@ fn on_event(app: &mut FigApp, event: UiEvent) {
             rt.last_tokens = tokens;
             rt.last_steps = steps;
             rt.spent_usd += cost;
+            rt.can_continue = matches!(
+                outcome,
+                RunOutcome::StepFuse { .. } | RunOutcome::TimeFuse { .. } | RunOutcome::Stalled { .. } | RunOutcome::Stopped { .. }
+            );
             rt.status = outcome_text(&outcome, steps, tokens, cost);
             // The turn is over: the bytes go, the history keeps the names, types and text (R27.1).
             rt.attachments.clear();
@@ -659,6 +666,7 @@ fn start_run(app: &mut FigApp, ctx: &egui::Context) {
     rt.status = tr("Working…").to_string();
     rt.lines.clear();
     rt.prompt.clear();
+    rt.can_continue = false;
     let shown_prompt = if prompt.is_empty() { tr("Attachments").to_string() } else { prompt.clone() };
     rt.lines.push(Line { role: "user".into(), text: shown_prompt });
     rt.last_prompt = prompt;

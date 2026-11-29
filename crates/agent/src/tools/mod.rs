@@ -338,7 +338,7 @@ pub fn default_catalog() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "design_audit",
-            description: "Run the design audit and return findings with severity.",
+            description: "Run the deterministic audit of structure and composition: generic names, empty groups, loose layers, duplicates, overlaps, clipped text, contrast, target size and equal-card composition; returns findings with P0/P1/P2 severity.",
             group: Core,
             read_only: true,
             parameters: object(json!({"scope": string("Optional scope: selection, page or document.")})),

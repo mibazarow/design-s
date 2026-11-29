@@ -147,6 +147,13 @@ impl Profiles {
     }
 
     /// Switches the active profile; switching is not persisted in the document (R13).
+    /// Replaces the whole list and chooses the active entry, for a settings window that edits many
+    /// profiles at once. Validation is the caller's job before saving.
+    pub fn set_all(&mut self, list: Vec<Profile>, active: usize) {
+        self.active = if list.is_empty() { 0 } else { active.min(list.len() - 1) };
+        self.list = list;
+    }
+
     pub fn set_active(&mut self, index: usize) -> Result<(), ProfileError> {
         if index < self.list.len() {
             self.active = index;
@@ -220,6 +227,17 @@ mod tests {
         profiles.replace_active(edited).expect("replace");
         assert_eq!(profiles.list().len(), 1);
         assert_eq!(profiles.active().expect("active").default_model, "llama3.2");
+    }
+
+    #[test]
+    fn set_all_replaces_the_list_and_clamps_the_active_index() {
+        let mut profiles = Profiles::new();
+        profiles.add(ok_profile()).expect("first");
+        let mut second = ok_profile();
+        second.name = "Second".into();
+        profiles.set_all(vec![second], 99);
+        assert_eq!(profiles.list().len(), 1);
+        assert_eq!(profiles.active().expect("active").name, "Second");
     }
 
     #[test]

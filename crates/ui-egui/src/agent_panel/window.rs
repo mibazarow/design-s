@@ -37,6 +37,9 @@ pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActio
         if rt.vision {
             ui.label(RichText::new(tr("vision")).small().weak());
         }
+        if rt.last_tokens > 0 {
+            ui.label(RichText::new(format!("{} ctx", rt.last_tokens)).small().weak());
+        }
         let settings = ui.button(tr("Provider settings"));
         a11y::named_button(&settings, tr("Provider settings"));
         if settings.clicked() {
@@ -74,6 +77,14 @@ pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActio
             a11y::named_button(&run, "Run");
             if run.clicked() {
                 actions.run = true;
+            }
+            if rt.can_continue {
+                let cont = ui.button("Continue");
+                a11y::named_button(&cont, "Continue");
+                if cont.clicked() {
+                    rt.prompt = "Continue from the current state. Finish the remaining work.".into();
+                    actions.run = true;
+                }
             }
         }
         if !rt.running

@@ -178,6 +178,9 @@ pub struct AgentLoop<'a> {
     /// the model never looks at a picture of an older document. The note says whether it is the
     /// document or a web page.
     latest_image: Option<(Image, &'static str)>,
+    /// The last design-state block sent. Repeating an unchanged block costs tokens on every step;
+    /// the model already has it earlier in the transcript.
+    last_design_state: Option<String>,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -209,6 +212,7 @@ impl<'a> AgentLoop<'a> {
             verified: false,
             verify_nudges: 0,
             latest_image: None,
+            last_design_state: None,
         }
     }
 
@@ -396,8 +400,10 @@ impl<'a> AgentLoop<'a> {
         messages.extend(projection);
         if let Some(state) = self.host.design_state()
             && let Some(block) = state.render(self.budget.design_state_chars)
+            && self.last_design_state.as_deref() != Some(block.as_str())
         {
-            messages.push(Message::user(block));
+            messages.push(Message::user(block.clone()));
+            self.last_design_state = Some(block);
         }
         if let Some((image, note)) = &self.latest_image {
             messages.push(Message::user_with_images(*note, vec![image.clone()]));

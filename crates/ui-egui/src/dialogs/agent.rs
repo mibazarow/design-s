@@ -14,6 +14,9 @@ use crate::i18n::tr;
 struct State {
     open: bool,
     loaded: bool,
+    profiles: Vec<Profile>,
+    active: usize,
+    name: String,
     base_url: String,
     model: String,
     key: String,
@@ -32,6 +35,9 @@ impl Default for State {
         Self {
             open: false,
             loaded: false,
+            profiles: Vec::new(),
+            active: 0,
+            name: "Default".into(),
             base_url: String::new(),
             model: String::new(),
             key: String::new(),
@@ -71,15 +77,10 @@ pub fn show(app: &mut FigApp, ctx: &Context) {
         if let Some(dir) = app.services.config_dir() {
             let settings = AgentSettings::load_from(&AgentSettings::path_in(&dir));
             state.search_base = settings.search_base.clone().unwrap_or_default();
-            if let Ok(profile) = settings.active_profile() {
-                state.base_url = profile.base_url.clone();
-                state.model = profile.default_model.clone();
-                state.key = profile.api_key.expose().to_string();
-                state.window = profile.window();
-                state.vision = profile.supports_vision;
-                state.input_price = profile.input_usd_per_mtok.map(|price| price.to_string()).unwrap_or_default();
-                state.output_price = profile.output_usd_per_mtok.map(|price| price.to_string()).unwrap_or_default();
-                state.context_note = format!("Saved context window: {}", state.window);
+            state.profiles = settings.profiles.list().to_vec();
+            state.active = settings.profiles.active_index();
+            if let Some(profile) = state.profiles.get(state.active).cloned() {
+                fill_from(&mut state, &profile);
             }
         }
         state.loaded = true;
@@ -87,6 +88,78 @@ pub fn show(app: &mut FigApp, ctx: &Context) {
     let mut open = true;
     super::window(tr("Agent provider"), ctx).open(&mut open).show(ctx, |ui| {
         ui.set_width(480.0);
+        ui.label(RichText::new("Provider profiles").strong());
+        ui.horizontal(|ui| {
+            ui.label("Profile");
+            let current = state.profiles.get(state.active).map(|p| p.name.as_str()).unwrap_or("Default").to_string();
+            let mut chosen = None;
+            egui::ComboBox::from_id_salt("agent_profile_list").selected_text(current).show_ui(ui, |ui| {
+                for (index, profile) in state.profiles.iter().enumerate() {
+                    if ui.selectable_label(index == state.active, &profile.name).clicked() {
+                        chosen = Some(index);
+                    }
+                }
+            });
+            if let Some(index) = chosen {
+                sync_active(&mut state);
+                state.active = index;
+                if let Some(profile) = state.profiles.get(index).cloned() {
+                    fill_from(&mut state, &profile);
+                }
+            }
+            if ui.button("New").clicked() {
+                sync_active(&mut state);
+                let mut profile = Profile::new(format!("Profile {}", state.profiles.len() + 1), "", "");
+                profile.models.clear();
+                state.profiles.push(profile);
+                state.active = state.profiles.len() - 1;
+                if let Some(profile) = state.profiles.get(state.active).cloned() {
+                    fill_from(&mut state, &profile);
+                }
+            }
+            if ui.button("Duplicate").clicked() {
+                sync_active(&mut state);
+                if let Some(profile) = state.profiles.get(state.active).cloned() {
+                    let mut copy = profile;
+                    copy.name = format!("{} copy", copy.name);
+                    state.profiles.push(copy);
+                    state.active = state.profiles.len() - 1;
+                    if let Some(profile) = state.profiles.get(state.active).cloned() {
+                        fill_from(&mut state, &profile);
+                    }
+                }
+            }
+            if ui.add_enabled(state.profiles.len() > 1, egui::Button::new("Delete")).clicked() {
+                state.profiles.remove(state.active);
+                state.active = state.active.min(state.profiles.len().saturating_sub(1));
+                if let Some(profile) = state.profiles.get(state.active).cloned() {
+                    fill_from(&mut state, &profile);
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Name");
+            ui.add(egui::TextEdit::singleline(&mut state.name).desired_width(330.0));
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Presets:").small().weak());
+            if ui.small_button("Ollama").clicked() {
+                state.base_url = "http://127.0.0.1:11434/v1".into();
+                if state.model.is_empty() {
+                    state.model = "llama3.1".into();
+                }
+            }
+            if ui.small_button("LM Studio").clicked() {
+                state.base_url = "http://127.0.0.1:1234/v1".into();
+                if state.model.is_empty() {
+                    state.model = "local-model".into();
+                }
+            }
+            if ui.small_button("OpenAI-compatible").clicked() {
+                state.base_url.clear();
+                state.model.clear();
+            }
+        });
         ui.label(RichText::new("Provider (OpenAI-compatible)").strong());
         ui.horizontal(|ui| {
             ui.label("Base URL");
@@ -95,7 +168,7 @@ pub fn show(app: &mut FigApp, ctx: &Context) {
         ui.horizontal(|ui| {
             ui.label("Model");
             ui.add(egui::TextEdit::singleline(&mut state.model).desired_width(250.0).hint_text("gpt-4.1"));
-            if ui.button("Refresh models").clicked() {
+            if ui.button("Test / refresh models").clicked() {
                 refresh_models(&mut state);
             }
         });
@@ -199,6 +272,45 @@ fn apply_context(state: &mut State, window: Option<u64>) {
     }
 }
 
+fn fill_from(state: &mut State, profile: &Profile) {
+    state.name = profile.name.clone();
+    state.base_url = profile.base_url.clone();
+    state.model = profile.default_model.clone();
+    state.key = profile.api_key.expose().to_string();
+    state.window = profile.window();
+    state.vision = profile.supports_vision;
+    state.input_price = profile.input_usd_per_mtok.map(|price| price.to_string()).unwrap_or_default();
+    state.output_price = profile.output_usd_per_mtok.map(|price| price.to_string()).unwrap_or_default();
+    state.context_note = format!("Saved context window: {}", state.window);
+    state.models.clear();
+}
+
+/// Saves the fields into the in-memory profile list before switching away from it.
+fn sync_active(state: &mut State) {
+    if state.profiles.is_empty() {
+        return;
+    }
+    if let Ok(profile) = draft_profile(state) {
+        let index = state.active.min(state.profiles.len() - 1);
+        state.profiles[index] = profile;
+    }
+}
+
+fn draft_profile(state: &State) -> Result<Profile, String> {
+    let mut profile = Profile::new(state.name.trim(), state.base_url.trim(), state.model.trim());
+    profile.api_key = Secret::new(state.key.trim());
+    profile.supports_vision = state.vision;
+    if state.window > 0 {
+        profile.context_window = state.window;
+    }
+    if !state.model.trim().is_empty() {
+        profile.models = vec![state.model.trim().to_string()];
+    }
+    profile.input_usd_per_mtok = parse_price(&state.input_price)?;
+    profile.output_usd_per_mtok = parse_price(&state.output_price)?;
+    Ok(profile)
+}
+
 /// An optional non-negative price; empty means the profile has none.
 fn parse_price(text: &str) -> Result<Option<f64>, String> {
     let text = text.trim();
@@ -216,27 +328,21 @@ fn save(app: &mut FigApp, state: &mut State) {
         state.status = "No settings folder is available".into();
         return;
     };
-    let mut profile = Profile::new("Default", state.base_url.trim(), state.model.trim());
-    profile.api_key = Secret::new(state.key.trim());
-    profile.supports_vision = state.vision;
-    if state.window > 0 {
-        profile.context_window = state.window;
+    let profile = match draft_profile(state) {
+        Ok(profile) => profile,
+        Err(message) => {
+            state.status = message;
+            return;
+        }
+    };
+    let mut list = state.profiles.clone();
+    if list.is_empty() {
+        list.push(profile);
+    } else {
+        let index = state.active.min(list.len() - 1);
+        list[index] = profile;
     }
-    profile.input_usd_per_mtok = match parse_price(&state.input_price) {
-        Ok(price) => price,
-        Err(message) => {
-            state.status = message;
-            return;
-        }
-    };
-    profile.output_usd_per_mtok = match parse_price(&state.output_price) {
-        Ok(price) => price,
-        Err(message) => {
-            state.status = message;
-            return;
-        }
-    };
-    if let Err(error) = profile.validate() {
+    if let Some(error) = list.iter().find_map(|p| p.validate().err()) {
         state.status = error.to_string();
         return;
     }
@@ -244,10 +350,8 @@ fn save(app: &mut FigApp, state: &mut State) {
     let mut settings = AgentSettings::load_from(&path);
     let search = state.search_base.trim();
     settings.search_base = (!search.is_empty()).then(|| search.to_string());
-    if let Err(error) = settings.profiles.replace_active(profile) {
-        state.status = error.to_string();
-        return;
-    }
+    settings.profiles.set_all(list.clone(), state.active);
+    state.profiles = list;
     state.status = match settings.save_to(&path) {
         Ok(()) => {
             app.agent.provider_changed();

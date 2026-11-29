@@ -18,8 +18,10 @@ impl SessionHost {
                 let findings = serde_json::to_value(&report.findings).unwrap_or(Value::Null);
                 let hint = if report.findings.is_empty() {
                     "no problems in this scope"
+                } else if report.has_p0() {
+                    "readability findings are P0: fix overlap, clipping and contrast before polishing; design_fix handles names, empty layers, empty groups and duplicates only"
                 } else {
-                    "design_fix repairs zero-size layers, empty text and duplicate names; the rest is for a decision, not a guess"
+                    "design_fix repairs zero-size layers, empty text, empty groups, generic names and duplicate names; overlap, clipping, contrast and grouping are for a decision, not a guess"
                 };
                 ToolEnvelope::ok(json!({"scope": scope.as_str(), "counts": report.counts(), "findings": findings})).with_hint(hint)
             }
