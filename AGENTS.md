@@ -4,7 +4,7 @@ DESIGN-S is a desktop design app (macOS, Windows, Linux) with an AI designer age
 It is a fork of [FigCraft](https://github.com/storytold/figcraft): the editor engine is inherited,
 the product is ours, and the agent is the reason the product exists.
 
-**The spec is [`LLM_IN_APP.md`](LLM_IN_APP.md).** It holds the 26 decisions (R1–R26) that define
+**The spec is [`LLM_IN_APP.md`](LLM_IN_APP.md).** It holds the decisions R1–R41 that define
 the agent, the product scope and the work order. Read it before changing anything agent-related;
 when code and spec disagree, say so instead of guessing.
 
@@ -103,8 +103,8 @@ nothing below L6 depends on egui/eframe/rfd/winit.
   `DFDDE99B-0934-4DA0-89B9-A10C64F4E75B` never changes: it is what keeps DESIGN-S from
   installing over FigCraft and vice versa.
 - Agent crate: `provider/`, `loop/`, `tools/`, `context/`, `skills/`, `files/`, `project/`,
-  `attachments/`, `history/`, `presence/`, `journal` (spec §4.1). HTTP is `ureq`; no async runtime.
-- Tool names are `snake_case`; engine command ids are dotted. One object, one name (spec §4.3).
+  `attachments/`, `history/`, `presence/`, `journal` (spec §7.1). HTTP is `ureq`; no async runtime.
+- Tool names are `snake_case`; engine command ids are dotted. One object, one name (spec §7.3).
 - UI is English and Russian only (R23): `crates/ui-egui/locales/` keeps `en.toml` and `ru.toml`,
   the other 25 catalogs are removed. English is the key and the fallback; command ids never
   translate. New strings go into both catalogs.
@@ -128,7 +128,7 @@ State in the PR what ran and what did not. Never report a check that did not run
 - Calendar and UTC math goes through `chrono`.
 - UI strings are English or Russian (R23); the agent's prompt and tool descriptions are English,
   and it answers in the user's language.
-- Agent tools follow the envelope in spec §4.5: `{ok, data, error}` plus a `Hint:` line. Never
+- Agent tools follow the envelope in spec §7.6: `{ok, data, error}` plus a `Hint:` line. Never
   return a bare string the model has to interpret.
 - A bug fix adds a test that fails without it, unless the fix is a few lines you can check by
   reading. Do not delete, weaken or `#[ignore]` a test to make a check pass.
