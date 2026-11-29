@@ -12,4 +12,4 @@ CRAFT_FONTS_DIR = { value = "../craft-fonts", relative = true }
 rustflags = ["--cfg=windows_slim_errors"]
 
 [alias]
-xtask = "run -q -p xtask --"
+xtask = "run -q --release -p xtask --"

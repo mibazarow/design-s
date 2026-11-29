@@ -111,6 +111,13 @@ nothing below L6 depends on egui/eframe/rfd/winit.
 - Skills live in `design-skills/<source>/<skill>/`; the routing table is
   `design-skills/index.toml` (spec R29).
 
+## Builds
+
+Release only. Do not build or test the debug profile: every `cargo build`, `cargo test`, `cargo clippy`
+and `cargo check` for this repository uses `--release` (or `cargo xtask ci`, which is release-only).
+`target/debug` is disposable and never part of the product; the shipped app is a release universal
+build. If a check needs a command, run it with `--release`; `cargo fmt` does not build.
+
 ## Checks
 
 For the crates you changed: `cargo fmt`, `cargo clippy -p <crate> --all-targets`,

@@ -57,7 +57,7 @@ fn main() -> ExitCode {
 
 fn ci() -> bool {
     run(cargo().args(["fmt", "--all", "--check"]))
-        && run(cargo().args(["clippy", "--workspace", "--all-targets", "--keep-going", "--", "-D", "warnings"]))
+        && run(cargo().args(["clippy", "--release", "--workspace", "--all-targets", "--keep-going", "--", "-D", "warnings"]))
         && test()
         && i18n_report()
         && layers::check(&root())
@@ -71,18 +71,18 @@ fn ci() -> bool {
 fn test() -> bool {
     let nextest = cargo().args(["nextest", "--version"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
     let units = if nextest {
-        run(cargo().args(["nextest", "run", "--workspace", "--lib", "--bins", "--tests"]))
+        run(cargo().args(["nextest", "run", "--release", "--workspace", "--lib", "--bins", "--tests"]))
     } else {
         eprintln!("xtask: cargo-nextest not installed; running unit and integration tests with `cargo test`");
-        run(cargo().args(["test", "--workspace", "--lib", "--bins", "--tests"]))
+        run(cargo().args(["test", "--release", "--workspace", "--lib", "--bins", "--tests"]))
     };
-    units && run(cargo().args(["test", "--workspace", "--doc"]))
+    units && run(cargo().args(["test", "--release", "--workspace", "--doc"]))
 }
 
 /// Prints what each language's catalog lacks, from the test that lists it. `--workspace --lib`
 /// reuses the binaries `test` built.
 fn i18n_report() -> bool {
-    run(cargo().args(["test", "-q", "--workspace", "--lib", "--", "--exact", "i18n::tests::missing_translations_report", "--nocapture"]))
+    run(cargo().args(["test", "--release", "-q", "--workspace", "--lib", "--", "--exact", "i18n::tests::missing_translations_report", "--nocapture"]))
 }
 
 /// Engine/render timings (`figcraft-cli perf`) and UI frame timings (an ignored test driving the

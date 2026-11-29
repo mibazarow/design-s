@@ -778,3 +778,13 @@ R13/R26 убраны — см. записи ниже): R7, R13, R14, R22, R26.
 - Остаются R37, R41, большая часть R39/R40, дельта/компактный каталог/UI-поток R36,
   гранулярный откат R38.
 - Сборка `c487a6c` проверена и установлена; в ней `create_screen`, прошлые ходы и batch-подтверждения.
+
+### 2026-11-29 — только релиз, без дебага
+
+- `cargo xtask` теперь запускает xtask в release (`--release`), `cargo xtask ci` гоняет clippy,
+  тесты и i18n в release.
+- В `[profile.dev]` отключены debug-info и incremental; случайная dev-сборка не раздувается.
+- `AGENTS.md`: правило release-only, `target/debug` одноразовый и в продукт не входит.
+- Удалён `target/debug` (183 ГБ). `target` теперь ~17 ГБ: release, cross-target release и
+  упаковка; installed app не тронут.
+- Release-only `cargo xtask ci` прогнан: layers/assets/docs ok.
