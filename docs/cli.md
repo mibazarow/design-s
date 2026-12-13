@@ -48,8 +48,8 @@ and saves it. The model comes from an OpenAI-compatible endpoint; the key is rea
 agent edits through the same commands the app dispatches (`node.create`, `node.set`,
 `command.batch`, …), so a script and the agent cannot drift apart.
 
-`--window` sets the context budget in tokens (default 200000), `--max-steps` caps model requests per
-turn (default 40), `-o/--out` writes the result somewhere other than the input, and `--journal`
+`--window` sets the context budget in tokens (default 200000), `-o/--out` writes the result somewhere
+other than the input, and `--journal`
 prints one line per model request to stderr: prompt tokens against the estimate, completion tokens
 and the prefix-cache result. Without a key the command exits with a usage error before touching the
 file.

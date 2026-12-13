@@ -13,7 +13,7 @@
 //! - [`tools`] — the tool registry and the `{ok, data, error}` envelope with a `Hint:` line
 //!   (R4.4, R8).
 //! - [`run`] — the step loop: soft stop at a command boundary, intervention at the next step,
-//!   loop detection and fuses (R2, R4.4, R32).
+//!   loop detection and Stop (R2, R4.4, R32).
 //! - [`journal`] — one line per model request: estimate against fact, prefix fingerprint, block
 //!   sizes (R4.4).
 //!

@@ -6,7 +6,7 @@
 
 pub mod compact;
 
-pub use compact::{Checkpoint, Compaction, Compactor, deterministic_summary};
+pub use compact::{Checkpoint, Compaction, Compactor, deterministic_summary, deterministic_summary_within};
 
 use crate::provider::{Message, Role};
 

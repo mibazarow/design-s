@@ -59,7 +59,7 @@ fn answer(text: &str) -> Vec<StreamEvent> {
 }
 
 fn config() -> RunConfig {
-    RunConfig { model: "test-model".into(), max_steps: 8, vision: true, ..RunConfig::default() }
+    RunConfig { model: "test-model".into(), vision: true, ..RunConfig::default() }
 }
 
 #[test]

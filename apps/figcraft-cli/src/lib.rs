@@ -173,7 +173,7 @@ fn agent(a: &AgentArgs, io: &mut Io) -> CliResult<i32> {
         host.file_tools().roots.add_document_folder(folder);
     }
     let provider = OpenAiProvider::new(a.base_url.clone(), Secret::new(key));
-    let mut config = RunConfig { model: a.model.clone(), max_steps: a.max_steps, vision: a.vision, ..RunConfig::default() };
+    let mut config = RunConfig { model: a.model.clone(), vision: a.vision, ..RunConfig::default() };
     config.max_result_chars = 30_000;
     let mut system = figcraft_agent::run::system_with_skills(host.skills(), &a.prompt);
     system.push_str("\n\n");

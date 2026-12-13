@@ -145,13 +145,93 @@ fn align_boundary(entries: &[Entry], mut index: usize) -> usize {
 
 /// A deterministic summary for the minimal compaction required by the first build (R24 stage 1).
 ///
-/// It does not pretend to remember details: the document is the durable state, and the agent is
-/// told to re-read it. A model-written summary replaces this in stage 2.
+/// It keeps what the work was and what changed, so a continued chat does not restart from the
+/// beginning. Tool outputs are not reproduced: the document and the recent tail are current.
 pub fn deterministic_summary(folded: &[Entry]) -> String {
-    format!(
-        "{} earlier transcript entries were folded to save context. They are not reproduced here. The document is the source of truth: re-read it with design_context/inspect_document before editing, and do not assume the folded steps are still accurate.",
-        folded.len()
-    )
+    deterministic_summary_within(folded, 12_000)
+}
+
+/// The same summary, bounded to `max_chars` for the window's summary reserve. Recent turns are
+/// kept ahead of older ones; the first user request is kept too.
+pub fn deterministic_summary_within(folded: &[Entry], max_chars: usize) -> String {
+    let header = "Earlier conversation, folded to save context. The chat continues from here: do not restart or repeat the first exploration.\n";
+    let footer = "The document is the durable state. Continue from this summary and the recent tail; do not repeat the full design_context/inspect_document pass unless the file changed or a layer is missing. Inspect only the node you are about to edit.";
+    let overhead = header.chars().count() + footer.chars().count() + 2;
+    let item_budget = max_chars.saturating_sub(overhead);
+    let mut items: Vec<String> = Vec::new();
+    let mut first_user: Option<String> = None;
+    for entry in folded {
+        let message = &entry.message;
+        match message.role {
+            Role::User => {
+                let text = clean(&message.text);
+                if text.is_empty() || text.starts_with("[System note]") || text.starts_with("[Context]") {
+                    continue;
+                }
+                let line = format!("User: {}", clip(&text, 260));
+                if first_user.is_none() {
+                    first_user = Some(line.clone());
+                }
+                items.push(line);
+            }
+            Role::Assistant => {
+                let text = clean(&message.text);
+                if !text.is_empty() {
+                    items.push(format!("Agent: {}", clip(&text, 320)));
+                }
+                for call in &message.tool_calls {
+                    items.push(format!("Tool: {}({})", call.name, clip(&call.arguments, 140)));
+                }
+            }
+            Role::Tool | Role::System => {}
+        }
+    }
+    let mut kept: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    for item in items.into_iter().rev() {
+        let cost = item.chars().count() + 2;
+        if used + cost > item_budget && !kept.is_empty() {
+            break;
+        }
+        used += cost;
+        kept.push(item);
+    }
+    kept.reverse();
+    if let Some(first) = first_user
+        && kept.first().is_none_or(|line| line != &first)
+    {
+        kept.insert(0, first);
+    }
+    let mut summary = render_summary(header, footer, &kept);
+    while summary.chars().count() > max_chars && kept.len() > 1 {
+        kept.remove(0);
+        summary = render_summary(header, footer, &kept);
+    }
+    summary
+}
+
+fn render_summary(header: &str, footer: &str, kept: &[String]) -> String {
+    let mut summary = String::from(header);
+    for item in kept {
+        summary.push_str("- ");
+        summary.push_str(item);
+        summary.push('\n');
+    }
+    summary.push_str(footer);
+    summary
+}
+
+fn clean(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 #[cfg(test)]
@@ -230,6 +310,40 @@ mod tests {
         compactor.apply(&plan, deterministic_summary(&entries[..plan.tail_start]));
         // The tail now fits, so the same history does not compact again.
         assert!(compactor.plan(&entries, &budget, &Calibration::default()).is_none());
+    }
+
+    #[test]
+    fn the_summary_keeps_the_work_and_does_not_restart_the_exploration() {
+        let entries = vec![
+            Entry { id: 1, message: Message::user("build a coffee landing page") },
+            Entry {
+                id: 2,
+                message: Message::assistant_calls(
+                    "",
+                    vec![ToolCall { id: "c1".into(), name: "create_node".into(), arguments: r#"{"type":"frame","name":"Hero"}"#.into() }],
+                ),
+            },
+            Entry { id: 3, message: Message::tool_result(&call("c1"), "{\"ok\":true}") },
+            Entry { id: 4, message: Message::assistant("Built the hero and checked the screenshot.") },
+        ];
+        let summary = deterministic_summary(&entries);
+        assert!(summary.contains("build a coffee landing page"), "{summary}");
+        assert!(summary.contains("Built the hero"), "{summary}");
+        assert!(summary.contains("create_node"), "{summary}");
+        assert!(!summary.contains("re-read it with design_context/inspect_document before editing"), "{summary}");
+        assert!(summary.contains("do not repeat the full design_context/inspect_document pass"), "{summary}");
+    }
+
+    #[test]
+    fn a_summary_stays_within_its_budget_and_keeps_the_latest_work() {
+        let mut entries = Vec::new();
+        for i in 0..40 {
+            entries.push(Entry { id: i * 2 + 1, message: Message::user(format!("request {i} {}", "word ".repeat(100))) });
+            entries.push(Entry { id: i * 2 + 2, message: Message::assistant(format!("did {i} {}", "detail ".repeat(100))) });
+        }
+        let summary = deterministic_summary_within(&entries, 2_000);
+        assert!(summary.chars().count() <= 2_000, "{}", summary.chars().count());
+        assert!(summary.contains("did 39"), "the latest work is kept");
     }
 
     #[test]

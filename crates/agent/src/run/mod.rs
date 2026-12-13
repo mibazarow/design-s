@@ -2,7 +2,7 @@
 //!
 //! One turn is a sequence of model requests and tool calls. Stop is soft: the current atomic
 //! command finishes, then the turn ends. A user message during a run is delivered at the next step
-//! boundary. Fuses and loop detection are safety rails, not the logic.
+//! boundary. Loop detection is a safety rail; only Stop ends a turn before it reports done.
 
 mod prompt;
 
@@ -11,11 +11,10 @@ pub use prompt::{system_prompt, system_with_skills, vision_note};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::context::{Budget, Calibration, Compactor, Transcript, deterministic_summary, estimate_messages, truncate_with_tail};
+use crate::context::{Budget, Calibration, Compactor, Transcript, deterministic_summary_within, estimate_messages, truncate_with_tail};
 use crate::journal::{JournalEntry, RunJournal, fingerprint};
 use crate::provider::{ChatRequest, EventSink, Image, Message, Provider, ProviderError, StreamEvent, ToolCall, ToolCallAssembler};
 use crate::tools::{ToolEnvelope, ToolGroup, ToolHost, ToolRegistry};
@@ -66,15 +65,12 @@ impl InterventionQueue {
     }
 }
 
-/// Run limits (§4.2, R32).
+/// Run settings. There is no step or time limit; Stop is the user's control.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunConfig {
     pub model: String,
     pub temperature: Option<f32>,
     pub max_tokens: Option<u32>,
-    pub max_steps: usize,
-    pub max_duration: Duration,
-    pub stall_timeout: Duration,
     pub loop_repeat_limit: usize,
     pub max_result_chars: usize,
     /// The profile's model accepts images: screenshot results travel as image parts (R15).
@@ -83,17 +79,7 @@ pub struct RunConfig {
 
 impl Default for RunConfig {
     fn default() -> Self {
-        Self {
-            model: String::new(),
-            temperature: None,
-            max_tokens: None,
-            max_steps: 200,
-            max_duration: Duration::from_secs(30 * 60),
-            stall_timeout: Duration::from_secs(10 * 60),
-            loop_repeat_limit: 3,
-            max_result_chars: 30_000,
-            vision: false,
-        }
+        Self { model: String::new(), temperature: None, max_tokens: None, loop_repeat_limit: 3, max_result_chars: 30_000, vision: false }
     }
 }
 
@@ -103,20 +89,12 @@ pub enum RunOutcome {
     Done { steps: usize },
     Stopped { steps: usize },
     Failed { steps: usize, error: String },
-    StepFuse { steps: usize },
-    TimeFuse { steps: usize },
-    Stalled { steps: usize },
 }
 
 impl RunOutcome {
     pub fn steps(&self) -> usize {
         match self {
-            RunOutcome::Done { steps }
-            | RunOutcome::Stopped { steps }
-            | RunOutcome::Failed { steps, .. }
-            | RunOutcome::StepFuse { steps }
-            | RunOutcome::TimeFuse { steps }
-            | RunOutcome::Stalled { steps } => *steps,
+            RunOutcome::Done { steps } | RunOutcome::Stopped { steps } | RunOutcome::Failed { steps, .. } => *steps,
         }
     }
 
@@ -229,21 +207,13 @@ impl<'a> AgentLoop<'a> {
         &self.config
     }
 
-    /// Runs the turn. A stopped/fused turn can be resumed by calling `run` again; the transcript
-    /// and journal carry over.
+    /// Runs the turn. Only the user's Stop ends it before the model reports the work is done; the
+    /// transcript and journal carry over.
     pub fn run(&mut self) -> RunOutcome {
-        let started = Instant::now();
-        let mut last_progress = Instant::now();
         let mut steps = 0usize;
-        for step in 0..self.config.max_steps {
+        loop {
             if self.stop.is_stopped() {
                 return RunOutcome::Stopped { steps };
-            }
-            if started.elapsed() >= self.config.max_duration {
-                return RunOutcome::TimeFuse { steps };
-            }
-            if last_progress.elapsed() >= self.config.stall_timeout {
-                return RunOutcome::Stalled { steps };
             }
             self.drain_interventions();
             self.compact_if_needed();
@@ -252,13 +222,13 @@ impl<'a> AgentLoop<'a> {
             let schemas = serde_json::to_string(&request.tools).unwrap_or_default();
             let prefix = fingerprint(&format!("{}{}", self.system, schemas));
             let transcript_chars: usize = self.transcript.entries().iter().map(|e| e.message.text.chars().count()).sum();
-            let entry = JournalEntry::new(step, estimated, prefix)
+            let entry = JournalEntry::new(steps, estimated, prefix)
                 .with_block("system", self.system.chars().count())
                 .with_block("transcript", transcript_chars)
                 .with_block("tools", schemas.chars().count());
             let mut collector = Collector::new(self.stop.clone());
             let result = self.provider.stream(&request, &mut collector);
-            steps = step + 1;
+            steps += 1;
             let mut entry = entry;
             if let Some((prompt, completion)) = collector.usage {
                 entry = entry.with_usage(prompt, completion);
@@ -328,13 +298,11 @@ impl<'a> AgentLoop<'a> {
                     );
                 }
                 self.transcript.push(Message::tool_result(call, text.clone()));
-                last_progress = Instant::now();
                 if self.detect_loop(call, &text) {
                     self.nudge();
                 }
             }
         }
-        RunOutcome::StepFuse { steps }
     }
 
     fn drain_interventions(&mut self) {
@@ -348,7 +316,14 @@ impl<'a> AgentLoop<'a> {
             return;
         };
         let folded = self.transcript.entries().get(..plan.tail_start).unwrap_or(&[]);
-        let summary = deterministic_summary(folded);
+        let limit = (self.budget.summary_reserve as usize).saturating_mul(4).max(2_000);
+        let addition = deterministic_summary_within(folded, limit);
+        let previous = self.compactor.checkpoint().cloned();
+        let mut summary = Compactor::merge_summary(previous.as_ref(), &addition);
+        if summary.chars().count() > limit {
+            let tail: String = summary.chars().skip(summary.chars().count() - limit).collect();
+            summary = format!("… older summary trimmed to fit\n{tail}");
+        }
         self.compactor.apply(&plan, summary);
     }
 
@@ -626,6 +601,21 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_is_not_cut_by_a_step_limit() {
+        let mut responses = Vec::new();
+        for i in 0..70 {
+            responses.push(call_response(&format!("c{i}"), "get_node", "{\"id\":7}"));
+        }
+        responses.push(text_response("done"));
+        let provider = Scripted::new(responses);
+        let mut host = Host::default();
+        let mut agent = AgentLoop::new(&provider, &mut host, default_registry(), "system", Budget::for_window(128_000), config());
+        agent.transcript_mut().push(Message::user("keep working"));
+        let outcome = agent.run();
+        assert!(matches!(outcome, RunOutcome::Done { steps } if steps >= 70), "{outcome:?}");
+    }
+
+    #[test]
     fn stop_before_the_turn_runs_nothing() {
         let provider = Scripted::new(vec![text_response("never")]);
         let mut host = Host::default();
@@ -850,7 +840,7 @@ mod tests {
         let mut agent = AgentLoop::new(&provider, &mut host, default_registry(), "system", Budget::for_window(128_000), config());
         agent.transcript_mut().push(Message::user("make a card"));
         let outcome = agent.run();
-        assert!(matches!(outcome, RunOutcome::Done { .. } | RunOutcome::StepFuse { .. }), "{outcome:?}");
+        assert!(matches!(outcome, RunOutcome::Done { .. }), "{outcome:?}");
         let nudges = agent.transcript().entries().iter().filter(|e| e.message.text.contains("Take a screenshot")).count();
         assert!(nudges <= 2, "{nudges}");
     }

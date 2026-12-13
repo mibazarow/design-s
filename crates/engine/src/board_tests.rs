@@ -12,6 +12,9 @@ use crate::tools::{PointerEvent, PointerKind, ToolId};
 use crate::{EngineError, Session};
 
 pub(crate) fn board() -> Session {
+    // The optional craft-fonts checkout is absent in some developer environments; the app and CLI
+    // lay text out with installed fonts, so tests that assert text metrics do the same.
+    figcraft_text::scan_system_fonts_on_demand();
     let mut s = Session::new();
     s.execute("file.newBoard", &json!({"name": "Ideas"})).unwrap();
     s

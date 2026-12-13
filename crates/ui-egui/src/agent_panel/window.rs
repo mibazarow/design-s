@@ -199,6 +199,23 @@ pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActio
             });
         }
     }
+    // The conversation fills the panel; the composer stays at the bottom like a chat.
+    ui.scope(|ui| {
+        a11y::container(ui, egui::accesskit::Role::Region, tr("Conversation"));
+        if rt.lines.is_empty() {
+            ui.label(RichText::new(tr("Ask for a design task. Edits go through the same commands as the menus and can be undone.")).small().weak());
+        }
+        let height = (ui.available_height() - 132.0).max(120.0);
+        egui::ScrollArea::vertical().stick_to_bottom(true).max_height(height).show(ui, |ui| {
+            for line in &rt.lines {
+                chat_line(ui, line);
+            }
+        });
+    });
+    if !rt.status.is_empty() {
+        let status = ui.label(RichText::new(&rt.status).small());
+        a11y::status(&status, &rt.status, tr("Agent status"));
+    }
     let prompt_id = ui.make_persistent_id("agent_prompt_field");
     let prompt_focused = ui.memory(|memory| memory.has_focus(prompt_id));
     // Enter sends; Shift+Enter falls through to the text field as a new line. While a turn runs,
@@ -225,27 +242,43 @@ pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActio
             .hint_text(tr("What should the agent do?")),
     );
     a11y::text(&prompt, tr("Prompt"), &rt.prompt);
-    ui.label(RichText::new(tr("Enter runs a turn or queues a note; Shift+Enter starts a new line.")).small().weak());
-    if !rt.status.is_empty() {
-        let status = ui.label(RichText::new(&rt.status).small());
-        a11y::status(&status, &rt.status, tr("Agent status"));
-    }
-    ui.scope(|ui| {
-        a11y::container(ui, egui::accesskit::Role::Region, tr("Conversation"));
-        if rt.lines.is_empty() {
-            ui.label(RichText::new(tr("Ask for a design task. Edits go through the same commands as the menus and can be undone.")).small().weak());
+    ui.horizontal(|ui| {
+        let send = ui.add_enabled(!rt.running, egui::Button::new(tr("Send")));
+        a11y::named_button(&send, tr("Send"));
+        if send.clicked() {
+            actions.run = true;
         }
-        egui::ScrollArea::vertical().stick_to_bottom(true).max_height(ui.available_height().max(80.0)).show(ui, |ui| {
-            for line in &rt.lines {
-                let shown: String = line.text.chars().take(4_000).collect();
-                let text = RichText::new(format!("{}: {shown}", line.role)).monospace().small();
-                ui.label(match line.role.as_str() {
-                    "user" => text.strong(),
-                    "assistant" => text,
-                    _ => text.weak(),
-                });
-            }
-        });
+        ui.label(RichText::new(tr("Enter sends or queues a note; Shift+Enter starts a new line.")).small().weak());
     });
     actions
+}
+
+/// One message in the chat: the user on the right, the agent and tool activity on the left.
+fn chat_line(ui: &mut egui::Ui, line: &Line) {
+    let shown: String = line.text.chars().take(4_000).collect();
+    match line.role.as_str() {
+        "user" => {
+            let max = (ui.available_width() * 0.86).max(100.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                egui::Frame::new().fill(ui.visuals().selection.bg_fill).corner_radius(10).inner_margin(egui::Margin::symmetric(10, 7)).show(
+                    ui,
+                    |ui| {
+                        ui.set_max_width(max);
+                        ui.label(RichText::new(shown).color(ui.visuals().selection.stroke.color));
+                    },
+                );
+            });
+        }
+        "assistant" => {
+            let max = (ui.available_width() * 0.92).max(100.0);
+            egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(10).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
+                ui.set_max_width(max);
+                ui.label(RichText::new(shown));
+            });
+        }
+        _ => {
+            ui.label(RichText::new(format!("tool: {shown}")).monospace().small().weak());
+        }
+    }
+    ui.add_space(4.0);
 }

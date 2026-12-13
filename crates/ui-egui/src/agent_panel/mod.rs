@@ -23,7 +23,7 @@ use figcraft_agent::skills::SkillLibrary;
 use figcraft_agent::tools::{HostServices, SessionHost, ToolEnvelope, ToolHost, default_registry};
 
 use crate::i18n::{tr, trf};
-use crate::{FigApp, Session};
+use crate::{FigApp, RightTab, Session};
 
 mod attachments;
 mod history_offer;
@@ -108,8 +108,11 @@ pub struct AgentRuntime {
     last_steps: usize,
     /// The active profile sends images to the model.
     vision: bool,
-    /// The last turn ended at a fuse or a stop; the user can continue from the same transcript.
+    /// The last turn ended at a stop; the user can continue from the same transcript.
     can_continue: bool,
+    /// The document whose past turns are in `lines` (None for an unsaved document).
+    chat_doc: Option<PathBuf>,
+    chat_ready: bool,
     /// A write/export/download/paste waiting for the approval card (R14).
     pending_tool: Option<PendingTool>,
     /// Tools the user allowed for the rest of this turn.
@@ -145,6 +148,8 @@ impl Default for AgentRuntime {
             last_steps: 0,
             vision: false,
             can_continue: false,
+            chat_doc: None,
+            chat_ready: false,
             pending_tool: None,
             approved_tools: std::collections::HashSet::new(),
         }
@@ -239,14 +244,24 @@ impl EventSink for TeeSink<'_> {
     }
 }
 
-/// Opens the movable agent window; the right panel keeps only the green button.
-pub(crate) fn open_window(app: &mut FigApp) {
+/// Opens the agent in the right panel, saving the tab it replaced.
+pub(crate) fn open_agent(app: &mut FigApp) {
+    if app.ui.right_tab != RightTab::Agent {
+        app.ui.last_right_tab = app.ui.right_tab;
+    }
+    app.ui.right_tab = RightTab::Agent;
+    app.ui.right_width = app.ui.right_width.max(360.0).min(*crate::RIGHT_PANEL.end());
     app.agent.open = true;
 }
 
+/// Kept for callers that used the old floating window.
+pub(crate) fn open_window(app: &mut FigApp) {
+    open_agent(app);
+}
+
+/// A run outlives the panel: keep answering its tool calls while another tab is shown, or the
+/// worker would wait for the UI and the queued calls would land after the turn ended.
 pub fn show(app: &mut FigApp, ctx: &egui::Context) {
-    // A run outlives its window: keep answering its tool calls while it is closed, or the worker
-    // would wait for the UI and the queued calls would land after the turn ended.
     if !app.agent.open && !app.agent.running {
         return;
     }
@@ -256,33 +271,60 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context) {
     drain_tools(app);
     drain_events(app);
     if app.agent.pending_tool.is_some() {
-        // A closed panel still needs a tick to expire the card; the worker waits a little longer.
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
     }
-    if !app.agent.open {
+}
+
+/// Draws the chat in the right panel. The panel owns the height; this owns the transcript and the
+/// composer.
+pub(crate) fn panel(app: &mut FigApp, ui: &mut egui::Ui) {
+    app.agent.open = true;
+    sync_chat(app);
+    refresh_history_offer(app);
+    let actions = window_content(app, ui);
+    handle_actions(app, actions, ui.ctx());
+}
+
+/// Loads the open document's saved conversation into the visible transcript when the document
+/// changes. The model context is loaded separately by `start_run`; this is the same history, shown.
+fn sync_chat(app: &mut FigApp) {
+    let path = app.session.ds().ok().and_then(|ds| ds.path.as_ref().map(PathBuf::from));
+    if app.agent.chat_ready && app.agent.chat_doc == path {
         return;
     }
-    refresh_history_offer(app);
-    let screen = ctx.content_rect();
-    let default_pos = egui::pos2((screen.right() - 600.0).max(screen.left() + 8.0), (screen.bottom() - 540.0).max(screen.top() + 8.0));
-    let mut window_open = true;
-    let mut actions = WindowActions::default();
-    egui::Window::new(tr("Agent"))
-        .id(egui::Id::unique("agent_window"))
-        .open(&mut window_open)
-        .movable(true)
-        .resizable(true)
-        .default_size(egui::vec2(560.0, 460.0))
-        .default_pos(default_pos)
-        .min_width(380.0)
-        .min_height(260.0)
-        .show(ctx, |ui| {
-            actions = window_content(app, ui);
-        });
-    if !window_open {
-        app.agent.open = false;
-    }
-    handle_actions(app, actions, ctx);
+    app.agent.chat_ready = true;
+    app.agent.chat_doc = path.clone();
+    app.agent.lines.clear();
+    let Some(path) = path else {
+        return;
+    };
+    let Some(dir) = app.services.config_dir() else {
+        return;
+    };
+    let messages = HistoryStore::new(dir.join("history")).messages(&path);
+    app.agent.lines = chat_lines(messages);
+}
+
+fn chat_lines(messages: Vec<Message>) -> Vec<Line> {
+    messages
+        .into_iter()
+        .filter_map(|message| {
+            if message.role == Role::System {
+                return None;
+            }
+            let text = message.text.trim();
+            if text.is_empty() && message.tool_calls.is_empty() {
+                return None;
+            }
+            let text = if text.is_empty() {
+                let names: Vec<&str> = message.tool_calls.iter().map(|call| call.name.as_str()).collect();
+                format!("→ {}", names.join(", "))
+            } else {
+                text.to_string()
+            };
+            Some(Line { role: message.role.as_str().to_string(), text })
+        })
+        .collect()
 }
 
 fn handle_actions(app: &mut FigApp, actions: WindowActions, ctx: &egui::Context) {
@@ -474,23 +516,14 @@ fn on_event(app: &mut FigApp, event: UiEvent) {
             rt.event_rx = None;
             rt.last_tokens = tokens;
             rt.last_steps = steps;
-            rt.can_continue = matches!(
-                outcome,
-                RunOutcome::StepFuse { .. } | RunOutcome::TimeFuse { .. } | RunOutcome::Stalled { .. } | RunOutcome::Stopped { .. }
-            );
+            rt.can_continue = matches!(outcome, RunOutcome::Stopped { .. });
             rt.status = outcome_text(&outcome, steps, tokens);
             // The turn is over: the bytes go, the history keeps the names, types and text (R27.1).
+            // The live events already appended the answer to `lines`; replacing them would erase
+            // the earlier turns of the chat.
             rt.attachments.clear();
             rt.attachment_message.clear();
             rt.attachment_is_error = false;
-            rt.lines = added
-                .iter()
-                .map(|m| Line {
-                    role: m.role.as_str().to_string(),
-                    text: if m.role == Role::Tool { m.text.chars().take(1_200).collect() } else { m.text.clone() },
-                })
-                .filter(|line| !line.text.trim().is_empty())
-                .collect();
             let prompt = rt.last_prompt.clone();
             save_history(app, &prompt, &added, &outcome);
         }
@@ -505,9 +538,6 @@ fn outcome_text(outcome: &RunOutcome, steps: usize, tokens: u64) -> String {
         RunOutcome::Done { .. } => trf("Done · {steps} steps · {tokens} tokens", &[("steps", &steps), ("tokens", &tokens)]),
         RunOutcome::Stopped { .. } => trf("Stopped after {steps} steps", &[("steps", &steps)]),
         RunOutcome::Failed { error, .. } => trf("Failed: {error}", &[("error", error)]),
-        RunOutcome::StepFuse { .. } => trf("Stopped at the {steps}-step limit", &[("steps", &steps)]),
-        RunOutcome::TimeFuse { .. } => tr("Stopped at the time limit").to_string(),
-        RunOutcome::Stalled { .. } => tr("Stopped: the model was silent too long").to_string(),
     }
 }
 
@@ -535,6 +565,10 @@ fn save_history(app: &mut FigApp, prompt: &str, added: &[Message], outcome: &Run
 }
 
 fn start_run(app: &mut FigApp, ctx: &egui::Context) {
+    if app.agent.running {
+        return;
+    }
+    sync_chat(app);
     let prompt = app.agent.prompt.trim().to_string();
     if prompt.is_empty() && app.agent.attachments.is_empty() {
         app.agent.status = "Write what the agent should do".into();
@@ -601,7 +635,6 @@ fn start_run(app: &mut FigApp, ctx: &egui::Context) {
         let config = RunConfig {
             model: worker_profile.default_model.clone(),
             temperature: worker_profile.temperature,
-            max_steps: 60,
             vision: worker_profile.supports_vision,
             ..RunConfig::default()
         };
@@ -642,4 +675,27 @@ fn start_run(app: &mut FigApp, ctx: &egui::Context) {
     rt.pending_tool = None;
     rt.approved_tools.clear();
     rt.state = state;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use figcraft_agent::provider::{Message, ToolCall};
+
+    #[test]
+    fn chat_lines_keep_the_whole_conversation_not_only_the_last_turn() {
+        let call = ToolCall { id: "c1".into(), name: "create_node".into(), arguments: "{}".into() };
+        let lines = chat_lines(vec![
+            Message::user("make a card"),
+            Message::assistant_calls("", vec![call.clone()]),
+            Message::tool_result(&call, "{\"ok\":true}"),
+            Message::assistant("The card is ready."),
+            Message::user("make it blue"),
+        ]);
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[0].role, "user");
+        assert!(lines[1].text.contains("create_node"));
+        assert!(lines[3].text.contains("The card is ready"));
+        assert_eq!(lines[4].text, "make it blue");
+    }
 }

@@ -89,6 +89,7 @@ pub(super) fn adopt_history(app: &mut FigApp) {
     match store.adopt(&offer.old, &offer.current) {
         Ok(_) => {
             app.agent.history_offer = None;
+            app.agent.chat_ready = false;
         }
         Err(error) => {
             app.agent.status = trf("Couldn't continue the conversation: {error}.", &[("error", &error)]);

@@ -69,6 +69,7 @@ fn the_history_banner_only_offers_a_matching_conversation_under_another_path() {
 #[test]
 fn the_agent_panel_names_its_region_prompt_buttons_and_transcript() {
     let mut u = Ui::new(Session::new());
+    u.app.ui.right_tab = crate::RightTab::Agent;
     u.app.agent.open = true;
     let nodes = nodes(&mut u);
     assert!(nodes.iter().any(|n| n.role() == Role::Pane && n.label() == Some("Agent")), "the panel is a named region");
@@ -81,6 +82,7 @@ fn the_agent_panel_names_its_region_prompt_buttons_and_transcript() {
 #[test]
 fn the_attach_button_and_a_chip_have_screen_reader_names() {
     let mut u = Ui::new(Session::new());
+    u.app.ui.right_tab = crate::RightTab::Agent;
     u.app.agent.open = true;
     u.app
         .agent
