@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/agent.png" alt="DESIGN-S: агент собирает лендинг в открытом документе" width="100%">
+  <img src="docs/screenshots/agent.png" alt="DESIGN-S: окно агента с историей чата, сообщениями и композером" width="100%">
 </p>
 
 Вы пишете задачу словами — и смотрите, как макет собирается на канвасе. Агент не присылает
