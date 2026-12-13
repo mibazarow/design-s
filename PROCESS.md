@@ -804,3 +804,11 @@ R13/R26 убраны — см. записи ниже): R7, R13, R14, R22, R26.
   извлекает запросы, отчёты и действия, ограничена бюджетом и не отправляет агента заново
   изучать макет.
 - Проверки: release-only, тесты компактации/чата/70 шагов.
+
+### 2026-12-13 — релиз b0a81de
+
+- Собран и установлен universal release `DESIGN-S 1.0.0 (b0a81de)` в `/Applications/DESIGN-S.app`;
+  приложение запущено.
+- Артефакты: `dist/release/design-s-1.0.0-macos-universal.dmg` и
+  `design-s-cli-1.0.0-macos-universal.zip`; `verify.sh --arch universal` прошёл (ad-hoc, без
+  нотаризации).
