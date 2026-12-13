@@ -128,30 +128,18 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
     let x = if app.ui.mirrored { edge.max.x } else { edge.min.x };
     ui.painter().vline(x, edge.y_range(), Stroke::new(1.0, t.border));
     let w = ui.available_width();
-    // Top bar: what the panel shows (Properties or the agent chat) and present.
+    // Top bar: agent and present.
     let (top, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
-    let agent_active = app.ui.right_tab == RightTab::Agent;
-    let seg = Rect::from_min_size(pos2(top.min.x + 8.0, top.center().y - 13.0), vec2(150.0, 26.0));
-    ui.painter().rect_filled(seg, CornerRadius::same(5), t.field);
-    for (index, (label, active, width)) in [(tr("Properties"), !agent_active, 82.0f32), (tr("Agent"), agent_active, 68.0)].into_iter().enumerate() {
-        let x = if index == 0 { seg.min.x } else { seg.min.x + 82.0 };
-        let r = Rect::from_min_size(pos2(x, seg.min.y), vec2(width, seg.height()));
-        let resp = ui.interact(r, ui.scope_id().with(("right_mode", index)), Sense::click());
-        a11y::tab(&resp, label, active);
-        if active {
-            ui.painter().rect_filled(r.shrink(2.0), CornerRadius::same(3), t.panel);
-        } else if resp.hovered() {
-            ui.painter().rect_filled(r, CornerRadius::same(4), t.hover);
-        }
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, semibold(11.0), if active { t.text } else { t.text_secondary });
-        if resp.clicked() {
-            if index == 1 {
-                crate::agent_panel::open_agent(app);
-            } else if agent_active {
-                app.ui.right_tab = if app.ui.last_right_tab == RightTab::Agent { RightTab::Design } else { app.ui.last_right_tab };
-                app.agent.open = false;
-            }
-        }
+    let agent = Rect::from_min_size(pos2(top.min.x + 8.0, top.center().y - 13.0), vec2(88.0, 26.0));
+    let agent_resp = ui.interact(agent, ui.scope_id().with("agent_open"), Sense::click()).tip(tr("Open the agent"));
+    a11y::button(&agent_resp, tr("Agent"));
+    let fill = if agent_resp.hovered() { t.accent_hover } else { t.accent };
+    ui.painter().rect_filled(agent, CornerRadius::same(5), fill);
+    let icon_rect = Rect::from_center_size(pos2(agent.min.x + 15.0, agent.center().y), vec2(14.0, 14.0));
+    icons::paint(ui.painter(), icon_rect, Icon::Comment, t.accent_on);
+    ui.painter().text(pos2(agent.min.x + 28.0, agent.center().y), Align2::LEFT_CENTER, tr("Agent"), semibold(12.0), t.accent_on);
+    if agent_resp.clicked() {
+        crate::agent_panel::open_window(app);
     }
     // Play presents; its chevron opens the play menu (present, or preview in a pane).
     let play = Rect::from_min_size(pos2(top.max.x - 14.0 - 42.0, top.center().y - 14.0), vec2(42.0, 28.0));
@@ -181,11 +169,6 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
             ui.close();
         }
     });
-    // The agent owns the whole panel below the mode switch: a chat, not a floating window.
-    if app.ui.right_tab == RightTab::Agent {
-        crate::agent_panel::panel(app, ui);
-        return;
-    }
     // Tabs row.
     let (tabs, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
     ui.painter().line_segment([tabs.left_top(), tabs.right_top()], Stroke::new(1.0, t.border));
@@ -202,9 +185,6 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
         ui.painter().galley(pos2(r.min.x + 8.0, r.center().y - galley.size().y / 2.0), galley, if active { t.text } else { t.text_secondary });
         if resp.clicked() {
             if app.ui.right_tab != tab {
-                if app.ui.right_tab != RightTab::Agent {
-                    app.ui.last_right_tab = app.ui.right_tab;
-                }
                 crate::proto_panel::open_editor(ui.ctx(), None);
             }
             app.ui.right_tab = tab;
@@ -275,7 +255,6 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
             RightTab::Design => design(app, ui),
             RightTab::Prototype => crate::proto_panel::prototype(app, ui),
             RightTab::Inspect => inspect(app, ui),
-            RightTab::Agent => crate::agent_panel::panel(app, ui),
         }
         ui.add_space(80.0);
         a11y::scroll_focus(&mut app.ui.nav, ui);

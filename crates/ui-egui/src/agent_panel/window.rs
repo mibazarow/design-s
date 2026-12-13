@@ -1,8 +1,9 @@
 //! The agent window's contents: header, history banner, attachments, prompt and transcript.
 
-use egui::RichText;
+use egui::{RichText, Stroke};
 
 use crate::i18n::{tr, trf};
+use crate::theme::Tokens;
 use crate::{FigApp, a11y};
 
 use super::Line;
@@ -25,54 +26,30 @@ pub(super) struct WindowActions {
 pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActions {
     let mut actions = WindowActions::default();
     let rt = &mut app.agent;
+    let t = Tokens::get(ui.ctx());
     a11y::container(ui, egui::accesskit::Role::Pane, tr("Agent"));
+    ui.add_space(2.0);
     ui.horizontal(|ui| {
-        ui.strong(tr("Agent"));
-        if !rt.provider_label.is_empty() {
-            ui.add(egui::Label::new(RichText::new(&rt.provider_label).small().weak()).truncate());
-        }
-        if rt.vision {
-            ui.label(RichText::new(tr("vision")).small().weak());
-        }
-        if rt.last_tokens > 0 {
-            ui.label(RichText::new(format!("{} ctx", rt.last_tokens)).small().weak());
-        }
-        let settings = ui.button(tr("Provider settings"));
+        let settings = ui.small_button(tr("Provider settings"));
         a11y::named_button(&settings, tr("Provider settings"));
         if settings.clicked() {
             rt.provider_loaded = false;
             crate::dialogs::agent::open(ui.ctx());
         }
-        if rt.running {
-            let stop = ui.button("Stop");
-            a11y::named_button(&stop, "Stop");
-            if stop.clicked() {
-                if let Some(stop) = &rt.stop {
-                    stop.stop();
-                }
-                rt.status = "Stopping after the current command…".into();
-            }
-        } else {
-            let run = ui.button("Run");
-            a11y::named_button(&run, "Run");
-            if run.clicked() {
+        if !rt.running && rt.can_continue {
+            let cont = ui.small_button(tr("Continue"));
+            a11y::named_button(&cont, tr("Continue"));
+            if cont.clicked() {
+                rt.prompt = tr("Continue from the current state. Finish the remaining work.").to_string();
                 actions.run = true;
-            }
-            if rt.can_continue {
-                let cont = ui.button("Continue");
-                a11y::named_button(&cont, "Continue");
-                if cont.clicked() {
-                    rt.prompt = "Continue from the current state. Finish the remaining work.".into();
-                    actions.run = true;
-                }
             }
         }
         if !rt.running
             && let Some((steps, revision)) = rt.turn_undo
             && app.session.ds().ok().map(|ds| ds.revision) == Some(revision)
         {
-            let undo = ui.button(format!("Undo turn ({steps})"));
-            a11y::named_button(&undo, &format!("Undo turn ({steps})"));
+            let undo = ui.small_button(format!("{} {steps}", tr("Undo turn")));
+            a11y::named_button(&undo, &format!("{} {steps}", tr("Undo turn")));
             if undo.clicked() {
                 actions.undo = steps;
             }
@@ -82,7 +59,7 @@ pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActio
         let name = pending.request.name.clone();
         let args = serde_json::to_string(&pending.request.args).unwrap_or_default();
         let args: String = args.chars().take(240).collect();
-        egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(6).inner_margin(8).show(ui, |ui| {
+        egui::Frame::new().fill(t.field).stroke(Stroke::new(1.0, t.border)).corner_radius(8).inner_margin(10).show(ui, |ui| {
             if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
                 actions.deny_tool = true;
             }
@@ -106,55 +83,44 @@ pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActio
                 }
             });
         });
+        ui.add_space(4.0);
     }
     if let Some(offer) = rt.history_offer.clone() {
         let old = offer.old.display().to_string();
         let text = trf("Conversation history for this file was found under {path}. Continue it?", &[("path", &old)]);
-        ui.horizontal_wrapped(|ui| {
+        egui::Frame::new().fill(t.field).stroke(Stroke::new(1.0, t.border)).corner_radius(8).inner_margin(10).show(ui, |ui| {
             ui.label(RichText::new(text).small());
-            let cont = ui.button(tr("Continue"));
-            a11y::named_button(&cont, tr("Continue"));
-            if cont.clicked() {
-                actions.continue_history = true;
-            }
-            let fresh = ui.button(tr("Start fresh"));
-            a11y::named_button(&fresh, tr("Start fresh"));
-            if fresh.clicked() {
-                actions.dismiss_history = true;
-            }
+            ui.horizontal(|ui| {
+                let cont = ui.small_button(tr("Continue"));
+                a11y::named_button(&cont, tr("Continue"));
+                if cont.clicked() {
+                    actions.continue_history = true;
+                }
+                let fresh = ui.small_button(tr("Start fresh"));
+                a11y::named_button(&fresh, tr("Start fresh"));
+                if fresh.clicked() {
+                    actions.dismiss_history = true;
+                }
+            });
         });
+        ui.add_space(4.0);
     }
-    ui.add_enabled_ui(!rt.running, |ui| {
-        ui.horizontal(|ui| {
-            let attach = ui.button(tr("Attach files"));
-            a11y::button(&attach, tr("Add files to the prompt"));
-            if attach.clicked() {
-                actions.attach = true;
-            }
-            let paste = ui.button(tr("Paste image"));
-            a11y::button(&paste, tr("Paste an image from the clipboard"));
-            if paste.clicked() {
-                actions.paste = true;
-            }
-            if !rt.attachments.is_empty() {
-                ui.label(RichText::new(tr("Attachments")).small().weak());
-            }
-        });
-    });
     if !rt.attachments.is_empty() {
         let mut remove = None;
         ui.horizontal_wrapped(|ui| {
             for (index, attachment) in rt.attachments.items().iter().enumerate() {
                 let label = format!("{} · {} · {}", attachment.name, attachment_type_label(attachment.kind), format_bytes(attachment.size));
-                let chip = ui.label(RichText::new(&label).small());
-                chip.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
-                if attachment.truncated {
-                    ui.label(RichText::new(tr("Text truncated")).small().weak());
-                }
+                egui::Frame::new().fill(t.field).corner_radius(6).inner_margin(egui::Margin::symmetric(7, 3)).show(ui, |ui| {
+                    let response = ui.label(RichText::new(&label).small());
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+                });
                 let response = ui.small_button("×");
                 a11y::button(&response, &trf("Remove {name}", &[("name", &attachment.name)]));
                 if response.clicked() {
                     remove = Some(index);
+                }
+                if attachment.truncated {
+                    ui.label(RichText::new(tr("Text truncated")).small().weak());
                 }
             }
         });
@@ -166,46 +132,17 @@ pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActio
         }
     }
     if !rt.attachment_message.is_empty() {
-        // The error is in the words, not only in the colour.
         let text =
             if rt.attachment_is_error { trf("Error: {message}", &[("message", &rt.attachment_message)]) } else { rt.attachment_message.clone() };
         let shown = RichText::new(&text).small();
         let response = ui.label(if rt.attachment_is_error { shown.color(ui.visuals().error_fg_color) } else { shown.weak() });
         a11y::status(&response, &text, tr("Attachment status"));
     }
-    ui.add_space(4.0);
-    if let Some(path) = app.session.ds().ok().and_then(|ds| ds.path.clone())
-        && let Some(dir) = app.services.config_dir()
-    {
-        let store = figcraft_agent::history::HistoryStore::new(dir.join("history"));
-        let records = store.load(std::path::Path::new(&path));
-        if !records.is_empty() {
-            egui::CollapsingHeader::new(tr("Past turns")).id_salt("agent_past_turns").show(ui, |ui| {
-                for record in records.iter().rev().take(5) {
-                    let prompt: String = record.prompt.chars().take(120).collect();
-                    let answer: String = record.answer.chars().take(180).collect();
-                    ui.label(RichText::new(format!("{} · {}", record.time, prompt)).small().strong());
-                    if !answer.trim().is_empty() {
-                        ui.label(RichText::new(answer).small().weak());
-                    }
-                    ui.add_space(4.0);
-                }
-                let cont = ui.button(tr("Continue last conversation"));
-                a11y::named_button(&cont, tr("Continue last conversation"));
-                if cont.clicked() {
-                    rt.prompt = "Continue the previous conversation.".into();
-                    actions.run = true;
-                }
-            });
-        }
-    }
+    ui.add_space(6.0);
     // The conversation fills the panel; the composer stays at the bottom like a chat.
     ui.scope(|ui| {
         a11y::container(ui, egui::accesskit::Role::Region, tr("Conversation"));
-        if rt.lines.is_empty() {
-            ui.label(RichText::new(tr("Ask for a design task. Edits go through the same commands as the menus and can be undone.")).small().weak());
-        }
-        let height = (ui.available_height() - 132.0).max(120.0);
+        let height = (ui.available_height() - 142.0).max(120.0);
         egui::ScrollArea::vertical().stick_to_bottom(true).max_height(height).show(ui, |ui| {
             for line in &rt.lines {
                 chat_line(ui, line);
@@ -213,7 +150,7 @@ pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActio
         });
     });
     if !rt.status.is_empty() {
-        let status = ui.label(RichText::new(&rt.status).small());
+        let status = ui.label(RichText::new(&rt.status).small().weak());
         a11y::status(&status, &rt.status, tr("Agent status"));
     }
     let prompt_id = ui.make_persistent_id("agent_prompt_field");
@@ -234,51 +171,80 @@ pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActio
             actions.run = true;
         }
     }
-    let prompt = ui.add(
-        egui::TextEdit::multiline(&mut rt.prompt)
-            .id(prompt_id)
-            .desired_rows(2)
-            .desired_width(f32::INFINITY)
-            .hint_text(tr("What should the agent do?")),
-    );
-    a11y::text(&prompt, tr("Prompt"), &rt.prompt);
-    ui.horizontal(|ui| {
-        let send = ui.add_enabled(!rt.running, egui::Button::new(tr("Send")));
-        a11y::named_button(&send, tr("Send"));
-        if send.clicked() {
-            actions.run = true;
-        }
-        ui.label(RichText::new(tr("Enter sends or queues a note; Shift+Enter starts a new line.")).small().weak());
+    egui::Frame::new().fill(t.field).stroke(Stroke::new(1.0, t.border)).corner_radius(10).inner_margin(8).show(ui, |ui| {
+        let prompt = ui.add(
+            egui::TextEdit::multiline(&mut rt.prompt)
+                .id(prompt_id)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY)
+                .frame(egui::Frame::NONE)
+                .hint_text(tr("What should the agent do?")),
+        );
+        a11y::text(&prompt, tr("Prompt"), &rt.prompt);
+        ui.horizontal(|ui| {
+            let attach = ui.small_button("+");
+            a11y::button(&attach, tr("Add files to the prompt"));
+            if attach.clicked() {
+                actions.attach = true;
+            }
+            let paste = ui.small_button(tr("Paste"));
+            a11y::button(&paste, tr("Paste an image from the clipboard"));
+            if paste.clicked() {
+                actions.paste = true;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if rt.running {
+                    let stop = ui.small_button("■");
+                    a11y::named_button(&stop, tr("Stop"));
+                    if stop.clicked() {
+                        if let Some(stop) = &rt.stop {
+                            stop.stop();
+                        }
+                        rt.status = tr("Stopping after the current command…").to_string();
+                    }
+                } else {
+                    let send = ui.small_button("↑");
+                    a11y::named_button(&send, tr("Send"));
+                    if send.clicked() {
+                        actions.run = true;
+                    }
+                }
+            });
+        });
     });
+    ui.label(RichText::new(tr("Enter sends or queues a note; Shift+Enter starts a new line.")).small().weak());
     actions
 }
 
 /// One message in the chat: the user on the right, the agent and tool activity on the left.
 fn chat_line(ui: &mut egui::Ui, line: &Line) {
-    let shown: String = line.text.chars().take(4_000).collect();
+    let t = Tokens::get(ui.ctx());
+    let shown: String = line.text.chars().take(if line.role == "tool" { 900 } else { 4_000 }).collect();
     match line.role.as_str() {
         "user" => {
             let max = (ui.available_width() * 0.86).max(100.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                egui::Frame::new().fill(ui.visuals().selection.bg_fill).corner_radius(10).inner_margin(egui::Margin::symmetric(10, 7)).show(
-                    ui,
-                    |ui| {
-                        ui.set_max_width(max);
-                        ui.label(RichText::new(shown).color(ui.visuals().selection.stroke.color));
-                    },
-                );
+                egui::Frame::new().fill(t.accent).corner_radius(12).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
+                    ui.set_max_width(max);
+                    ui.label(RichText::new(shown).color(t.accent_on));
+                });
             });
         }
+        "assistant" if shown.starts_with('→') => action_row(ui, &shown, &t),
         "assistant" => {
-            let max = (ui.available_width() * 0.92).max(100.0);
-            egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(10).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
+            let max = (ui.available_width() * 0.96).max(100.0);
+            egui::Frame::new().fill(t.field).stroke(Stroke::new(1.0, t.border)).corner_radius(10).inner_margin(10).show(ui, |ui| {
                 ui.set_max_width(max);
                 ui.label(RichText::new(shown));
             });
         }
-        _ => {
-            ui.label(RichText::new(format!("tool: {shown}")).monospace().small().weak());
-        }
+        _ => action_row(ui, &shown, &t),
     }
-    ui.add_space(4.0);
+    ui.add_space(6.0);
+}
+
+fn action_row(ui: &mut egui::Ui, shown: &str, t: &Tokens) {
+    egui::Frame::new().fill(t.field).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+        ui.label(RichText::new(shown).monospace().small().color(t.text_secondary));
+    });
 }

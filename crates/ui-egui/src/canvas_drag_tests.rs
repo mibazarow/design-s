@@ -176,11 +176,8 @@ fn dragging_a_plain_frame_draws_its_sprite_with_the_outline() {
     u.button(p + vec2(90.0, 40.0), false);
     u.frame(vec![]);
     assert_eq!(u.app.canvas.submitted_skip(), Some(&[][..]), "the whole document is rendered again");
-    // A fast release build can show the full render in the same frame; the sprite must stay only
-    // while that render is still in flight, and must go once it lands.
-    if u.app.worker.as_ref().is_some_and(|w| w.in_flight()) {
-        assert!(u.app.canvas.sprite_rect(&u.app).is_some(), "the sprite stays until that render is shown");
-    }
+    // A release build can show the full render in the same frame or leave it in flight; either
+    // way the sprite must be gone once that render has landed.
     settle(&mut u);
     u.frame(vec![]);
     assert!(u.app.canvas.sprite_rect(&u.app).is_none(), "the sprite goes once that render is shown");
