@@ -898,3 +898,17 @@ R13/R26 убраны — см. записи ниже): R7, R13, R14, R22, R26.
   `figcraft-ui-egui`, `figcraft-cli` — чисто; `cargo test --release`: engine 2289 + 51, agent 199 +
   3, ui-egui 1293 + интеграционные — всё зелёное; `cargo xtask parity` 209/209, `layers` ok,
   `docs` ok, `cargo fmt --all -- --check` ok.
+
+
+### 2026-12-22 — релиз 1.1.0 (ff1b37d)
+
+- Версия поднята до `1.1.0`; коммит `ff1b37d` запушен в `origin/main`, тег `v1.1.0`.
+- Собран и установлен universal release `DESIGN-S 1.1.0 (ff1b37d)` в `/Applications/DESIGN-S.app`
+  (ad-hoc, без нотаризации; xattr очищены, `codesign --verify --strict --deep` прошёл), приложение
+  запущено.
+- Артефакты: `dist/release/design-s-1.1.0-macos-universal.dmg` (63 109 257 Б, sha256
+  `84735527781e4c70aefba1f3a0c347cf5280f0ab37bf9454cd2a3c3f1886a1da`),
+  `dist/release/design-s-cli-1.1.0-macos-universal.zip` (39 640 065 Б, sha256
+  `d4047e8f5e99dc206ea3afa10eb2a4acc76ce4ddbd5ccd89420cd2b7e15764b2`); `verify.sh --arch
+  universal` прошёл. GitHub Release: https://github.com/mibazarow/design-s/releases/tag/v1.1.0
+  (DMG, CLI zip, SHA256SUMS).
