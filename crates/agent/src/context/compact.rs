@@ -4,7 +4,7 @@
 //! does not re-trigger every step. Boundaries are aligned so the tail never starts on a tool
 //! result or on an assistant message whose calls would lose their answers.
 
-use super::{Budget, Calibration, Entry, estimate_messages};
+use super::{Budget, Calibration, Entry, estimate_entries, estimate_message};
 use crate::provider::{Message, Role};
 
 /// A saved summary and the message it folds everything up to (inclusive).
@@ -25,6 +25,14 @@ pub struct Compaction {
     pub tail_start_id: u64,
     /// How many entries the summary folds.
     pub folded: usize,
+}
+
+impl Compaction {
+    /// Index in the entry list where the entries folded by this compaction start. With no
+    /// previous checkpoint that is 0; with one it is the first entry after the old checkpoint.
+    pub fn folded_start(&self) -> usize {
+        self.tail_start.saturating_sub(self.folded)
+    }
 }
 
 /// Holds at most one checkpoint: compaction is incremental, so old summaries are extended rather
@@ -55,7 +63,7 @@ impl Compactor {
         if window.len() <= budget.protected_prefix {
             return None;
         }
-        let used = calibration.calibrate(estimate_messages(&window.iter().map(|e| e.message.clone()).collect::<Vec<_>>()));
+        let used = calibration.calibrate(estimate_entries(window));
         if !budget.should_compact(used) {
             return None;
         }
@@ -66,7 +74,7 @@ impl Compactor {
             let Some(entry) = window.get(tail_start - 1) else {
                 break;
             };
-            let tokens = calibration.calibrate(estimate_messages(std::slice::from_ref(&entry.message)));
+            let tokens = calibration.calibrate(estimate_message(&entry.message));
             if tail_tokens.saturating_add(tokens) > tail_budget && tail_start < window.len() {
                 break;
             }
@@ -299,6 +307,25 @@ mod tests {
         assert_eq!(projection[0].role, Role::System);
         assert!(projection[0].text.contains("Earlier conversation summary"));
         assert_eq!(projection.len(), entries.len() - plan.tail_start + 1);
+    }
+
+    #[test]
+    fn a_second_compaction_folds_only_the_entries_after_the_first_checkpoint() {
+        let mut entries = long_history(200);
+        let budget = Budget::for_window(2_000);
+        let mut compactor = Compactor::new();
+        let first = compactor.plan(&entries, &budget, &Calibration::default()).expect("first compaction");
+        compactor.apply(&first, deterministic_summary(&entries[..first.tail_start]));
+        assert_eq!(first.folded_start(), 0);
+        for i in 200..320 {
+            let c = call(&format!("c{i}"));
+            entries.push(Entry { id: i as u64 * 3 + 2, message: Message::user(format!("follow-up {i} {}", "x".repeat(400))) });
+            entries.push(Entry { id: i as u64 * 3 + 3, message: Message::assistant_calls("", vec![c.clone()]) });
+            entries.push(Entry { id: i as u64 * 3 + 4, message: Message::tool_result(&c, "y".repeat(400)) });
+        }
+        let second = compactor.plan(&entries, &budget, &Calibration::default()).expect("second compaction");
+        assert_eq!(second.folded_start(), first.tail_start, "already summarized entries are not folded again");
+        assert!(second.tail_start > first.tail_start);
     }
 
     #[test]

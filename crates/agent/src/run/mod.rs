@@ -14,9 +14,11 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
-use crate::context::{Budget, Calibration, Compactor, Transcript, deterministic_summary_within, estimate_messages, truncate_with_tail};
+use crate::context::{
+    Budget, Calibration, Compactor, DesignState, StateChange, Transcript, deterministic_summary_within, estimate_messages, truncate_with_tail,
+};
 use crate::journal::{JournalEntry, RunJournal, fingerprint};
-use crate::provider::{ChatRequest, EventSink, Image, Message, Provider, ProviderError, StreamEvent, ToolCall, ToolCallAssembler};
+use crate::provider::{ChatRequest, EventSink, Image, Message, Provider, ProviderError, StreamEvent, ToolCall, ToolCallAssembler, ToolSchema};
 use crate::tools::{ToolEnvelope, ToolGroup, ToolHost, ToolRegistry};
 
 /// A cooperative stop flag. Shared with the UI thread; checked between commands and between
@@ -128,9 +130,16 @@ pub struct AgentLoop<'a> {
     /// the model never looks at a picture of an older document. The note says whether it is the
     /// document or a web page.
     latest_image: Option<(Image, &'static str)>,
-    /// The last design-state block sent. Repeating an unchanged block wastes tokens on every
-    /// step; the model already has it earlier in the transcript.
-    last_design_state: Option<String>,
+    /// The last design state and the last context block sent. The next step sends a delta
+    /// against the state (R36, §7.7); repeating an unchanged block wastes tokens.
+    last_design_state: Option<(DesignState, String)>,
+    /// Send the full state block on the next request (after compaction, or when delta failed).
+    force_full_state: bool,
+    /// The tool schemas and their serialized form for the current enabled groups, rebuilt only
+    /// when `enable_tools` turns a group on.
+    tool_cache: Option<(std::sync::Arc<Vec<ToolSchema>>, String)>,
+    /// Whether groups enabled in an earlier turn were already restored from the transcript.
+    groups_restored: bool,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -162,6 +171,9 @@ impl<'a> AgentLoop<'a> {
             verify_nudges: 0,
             latest_image: None,
             last_design_state: None,
+            force_full_state: false,
+            tool_cache: None,
+            groups_restored: false,
         }
     }
 
@@ -182,6 +194,7 @@ impl<'a> AgentLoop<'a> {
     }
 
     pub fn registry_mut(&mut self) -> &mut ToolRegistry {
+        self.tool_cache = None;
         &mut self.registry
     }
 
@@ -210,6 +223,7 @@ impl<'a> AgentLoop<'a> {
     /// Runs the turn. Only the user's Stop ends it before the model reports the work is done; the
     /// transcript and journal carry over.
     pub fn run(&mut self) -> RunOutcome {
+        self.restore_enabled_groups();
         let mut steps = 0usize;
         loop {
             if self.stop.is_stopped() {
@@ -219,7 +233,7 @@ impl<'a> AgentLoop<'a> {
             self.compact_if_needed();
             let request = self.build_request();
             let estimated = estimate_messages(&request.messages);
-            let schemas = serde_json::to_string(&request.tools).unwrap_or_default();
+            let schemas = self.tool_cache.as_ref().map(|(_, json)| json.as_str()).unwrap_or("");
             let prefix = fingerprint(&format!("{}{}", self.system, schemas));
             let transcript_chars: usize = self.transcript.entries().iter().map(|e| e.message.text.chars().count()).sum();
             let entry = JournalEntry::new(steps, estimated, prefix)
@@ -315,16 +329,21 @@ impl<'a> AgentLoop<'a> {
         let Some(plan) = self.compactor.plan(self.transcript.entries(), &self.budget, &self.calibration) else {
             return;
         };
-        let folded = self.transcript.entries().get(..plan.tail_start).unwrap_or(&[]);
+        // Fold only the entries after the previous checkpoint: passing the whole prefix again
+        // repeated the earlier summary inside the new one on every compaction of a long run.
+        let folded = self.transcript.entries().get(plan.folded_start()..plan.tail_start).unwrap_or(&[]);
         let limit = (self.budget.summary_reserve as usize).saturating_mul(4).max(2_000);
-        let addition = deterministic_summary_within(folded, limit);
         let previous = self.compactor.checkpoint().cloned();
+        let previous_chars = previous.as_ref().map(|checkpoint| checkpoint.summary.chars().count()).unwrap_or(0);
+        let addition = deterministic_summary_within(folded, limit.saturating_sub(previous_chars).max(400));
         let mut summary = Compactor::merge_summary(previous.as_ref(), &addition);
         if summary.chars().count() > limit {
             let tail: String = summary.chars().skip(summary.chars().count() - limit).collect();
             summary = format!("… older summary trimmed to fit\n{tail}");
         }
         self.compactor.apply(&plan, summary);
+        // After compaction the next request carries the full state block again (§7.7).
+        self.force_full_state = true;
     }
 
     fn build_request(&mut self) -> ChatRequest {
@@ -332,22 +351,86 @@ impl<'a> AgentLoop<'a> {
         let mut messages = Vec::with_capacity(projection.len() + 2);
         messages.push(Message::system(&self.system));
         messages.extend(projection);
-        if let Some(state) = self.host.design_state()
-            && let Some(block) = state.render(self.budget.design_state_chars)
-            && self.last_design_state.as_deref() != Some(block.as_str())
-        {
-            messages.push(Message::user(block.clone()));
-            self.last_design_state = Some(block);
+        if let Some(state) = self.host.design_state() {
+            let budget = self.budget.design_state_chars;
+            let forced = self.force_full_state;
+            let previous = self.last_design_state.take();
+            let candidate = match &previous {
+                Some((prev, _)) if !forced => match state.change_from(prev, budget) {
+                    StateChange::Block(block) => Some(block),
+                    StateChange::Unchanged => None,
+                    StateChange::NeedsFull => state.render(budget),
+                },
+                _ => state.render(budget),
+            };
+            match candidate {
+                Some(block) => {
+                    let duplicate = !forced && previous.as_ref().is_some_and(|(_, last)| last == &block);
+                    if !duplicate {
+                        messages.push(Message::user(block.clone()));
+                        self.last_design_state = Some((state, block));
+                    } else if let Some((_, last)) = previous {
+                        self.last_design_state = Some((state, last));
+                    }
+                }
+                None => {
+                    let last = previous.map(|(_, last)| last).or_else(|| state.render(budget));
+                    if let Some(last) = last {
+                        self.last_design_state = Some((state, last));
+                    }
+                }
+            }
+            self.force_full_state = false;
         }
         if let Some((image, note)) = &self.latest_image {
             messages.push(Message::user_with_images(*note, vec![image.clone()]));
         }
-        let tools = self.registry.schemas();
+        if self.tool_cache.is_none() {
+            let schemas = self.registry.schemas();
+            let json = serde_json::to_string(&schemas).unwrap_or_default();
+            self.tool_cache = Some((std::sync::Arc::new(schemas), json));
+        }
+        let tools = match &self.tool_cache {
+            Some((schemas, _)) => std::sync::Arc::clone(schemas),
+            None => std::sync::Arc::new(Vec::new()),
+        };
         let mut request = ChatRequest::new(self.config.model.clone(), messages);
         request.tools = tools;
         request.temperature = self.config.temperature;
         request.max_tokens = self.config.max_tokens;
         request
+    }
+
+    /// A continued conversation keeps the tool groups the model turned on earlier in the chat;
+    /// without this the first call in a new turn fails with `tool_group_disabled` and costs a step.
+    fn restore_enabled_groups(&mut self) {
+        if self.groups_restored {
+            return;
+        }
+        self.groups_restored = true;
+        let mut groups = Vec::new();
+        for entry in self.transcript.entries() {
+            for call in &entry.message.tool_calls {
+                if call.name != "enable_tools" {
+                    continue;
+                }
+                let Ok(args) = parse_arguments(&call.arguments) else { continue };
+                if let Some(list) = args.get("groups").and_then(Value::as_array) {
+                    groups.extend(list.iter().filter_map(Value::as_str).map(str::to_string));
+                }
+            }
+        }
+        let mut changed = false;
+        for name in groups {
+            if let Some(group) = ToolGroup::parse(&name)
+                && group != ToolGroup::Core
+            {
+                changed |= self.registry.enable(group);
+            }
+        }
+        if changed {
+            self.tool_cache = None;
+        }
     }
 
     fn execute_call(&mut self, call: &ToolCall) -> ToolEnvelope {
@@ -382,7 +465,9 @@ impl<'a> AgentLoop<'a> {
             };
             match ToolGroup::parse(name) {
                 Some(group) if group != ToolGroup::Core => {
-                    self.registry.enable(group);
+                    if self.registry.enable(group) {
+                        self.tool_cache = None;
+                    }
                     enabled.push(name.to_string());
                 }
                 _ => {
@@ -816,6 +901,94 @@ mod tests {
         assert_eq!(agent.run(), RunOutcome::Done { steps: 2 });
         assert_eq!(call_name(&calls, 0).as_deref(), Some("get_node"));
         assert!(!agent.transcript().entries().iter().any(|e| e.message.text.contains("Take a screenshot")));
+    }
+
+    #[test]
+    fn tool_groups_enabled_in_an_earlier_turn_are_restored() {
+        let provider = Scripted::new(vec![text_response("continued")]);
+        let mut host = Host::default();
+        let mut agent = AgentLoop::new(&provider, &mut host, default_registry(), "system", Budget::for_window(128_000), config());
+        let call = ToolCall { id: "c1".into(), name: "enable_tools".into(), arguments: r#"{"groups":["files","browser"]}"#.into() };
+        agent.transcript_mut().push(Message::user("earlier turn"));
+        agent.transcript_mut().push(Message::assistant_calls("", vec![call.clone()]));
+        agent.transcript_mut().push(Message::tool_result(&call, "{\"ok\":true}"));
+        agent.transcript_mut().push(Message::user("now edit the file"));
+        assert_eq!(agent.run(), RunOutcome::Done { steps: 1 });
+        assert!(agent.registry().is_enabled("file_read"), "the files group stays on in a continued chat");
+        assert!(agent.registry().is_enabled("browser"), "the browser group stays on in a continued chat");
+        let schemas = agent.tool_cache.as_ref().map(|(schemas, _)| schemas.clone()).unwrap_or_default();
+        assert!(schemas.iter().any(|t| t.name == "file_read"), "the restored group's schemas are sent on the first request");
+    }
+
+    #[test]
+    fn a_follow_up_turn_starts_from_the_previous_turns_messages() {
+        let provider = Scripted::new(vec![call_response("c1", "get_node", "{\"id\":1}"), text_response("The card is at id 1.")]);
+        let mut host = Host::default();
+        let mut agent = AgentLoop::new(&provider, &mut host, default_registry(), "system", Budget::for_window(128_000), config());
+        agent.transcript_mut().push(Message::user("make a card"));
+        assert_eq!(agent.run(), RunOutcome::Done { steps: 2 });
+        let prior = agent.transcript().messages_from(0);
+
+        let follow_up = Scripted::new(vec![text_response("Renamed the card.")]);
+        let mut host = Host::default();
+        let mut second = AgentLoop::new(&follow_up, &mut host, default_registry(), "system", Budget::for_window(128_000), config());
+        let prior_len = prior.len();
+        for message in prior {
+            second.transcript_mut().push(message);
+        }
+        second.transcript_mut().push(Message::user("now rename it"));
+        assert_eq!(second.run(), RunOutcome::Done { steps: 1 });
+        let requests = follow_up.requests();
+        let first = requests.first().expect("a request");
+        assert!(first.iter().any(|m| m.text == "make a card"));
+        assert!(first.iter().any(|m| m.text.contains("\"called\":\"get_node\"")));
+        assert!(first.iter().any(|m| m.text == "The card is at id 1."));
+        assert!(first.iter().any(|m| m.text == "now rename it"));
+        assert_eq!(second.transcript().messages_from(prior_len).first().map(|m| m.text.as_str()), Some("now rename it"));
+    }
+
+    #[test]
+    fn the_second_request_carries_a_state_delta_instead_of_the_full_block() {
+        struct EvolvingHost {
+            state: DesignState,
+        }
+        impl ToolHost for EvolvingHost {
+            fn call(&mut self, _name: &str, _args: &Value) -> ToolEnvelope {
+                let doc = self.state.snapshot.as_ref().expect("snapshot").doc().clone();
+                let page = self.state.snapshot.as_ref().expect("snapshot").page();
+                let mut next = doc.clone();
+                next.create(page, figcraft_doc::NodeKind::Rectangle, "Agent card", 0.0, 0.0, 40.0, 20.0).expect("add");
+                self.state =
+                    DesignState { snapshot: Some(crate::context::DocSnapshot::new(std::sync::Arc::new(next), page, 2)), ..self.state.clone() };
+                ToolEnvelope::ok(json!({}))
+            }
+            fn design_state(&mut self) -> Option<DesignState> {
+                Some(self.state.clone())
+            }
+        }
+        let doc = figcraft_doc::Document::new("A");
+        let page = doc.first_page().expect("page");
+        let host_state = DesignState {
+            page: Some("Page 1".into()),
+            file: Some("A".into()),
+            snapshot: Some(crate::context::DocSnapshot::new(std::sync::Arc::new(doc), page, 1)),
+            ..DesignState::default()
+        };
+        let provider = Scripted::new(vec![call_response("c1", "get_node", "{\"id\":1}"), text_response("done")]);
+        let mut host = EvolvingHost { state: host_state };
+        let mut agent = AgentLoop::new(&provider, &mut host, default_registry(), "system", Budget::for_window(128_000), config());
+        agent.transcript_mut().push(Message::user("make a card"));
+        assert_eq!(agent.run(), RunOutcome::Done { steps: 2 });
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 2);
+        let first = requests.first().expect("first request");
+        assert!(first.iter().any(|m| m.text.contains("[Context]") && m.text.contains("revision: 1")), "{first:?}");
+        let second = requests.get(1).expect("second request");
+        let delta = second.iter().find(|m| m.text.contains("[Context delta]")).expect("a delta block").text.clone();
+        assert!(delta.contains("\"base_revision\":1"), "{delta}");
+        assert!(delta.contains("\"revision\":2"), "{delta}");
+        assert!(delta.contains("Agent card"), "{delta}");
+        assert!(!second.iter().any(|m| m.text.contains("[Context]\n")), "the full block is not repeated on the next step");
     }
 
     #[test]

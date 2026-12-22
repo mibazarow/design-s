@@ -78,6 +78,19 @@ impl Session {
         s
     }
 
+    /// A copy of the active document's editing state for read-only work on another thread (heavy
+    /// export, rendering): shares the immutable document snapshot and keeps the selection, page,
+    /// view and preferences, so commands resolve the same targets without touching the live tab.
+    pub fn snapshot_active(&self) -> Option<Session> {
+        let doc = self.docs.get(self.active)?.clone();
+        let mut s = Session::empty();
+        s.docs.push(doc);
+        s.active = 0;
+        s.prefs = self.prefs.clone();
+        s.ui_dark = self.ui_dark;
+        Some(s)
+    }
+
     /// Files new to the session start with the View toggles the preferences keep.
     pub fn apply_view_prefs(&mut self) {
         for ds in self.docs.iter_mut().filter(|d| !d.view_from_prefs) {

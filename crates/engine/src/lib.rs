@@ -91,6 +91,7 @@ use figcraft_doc::{Document, Node, NodeId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub mod agent_undo;
 mod derived;
 mod doc_state;
 mod error;
@@ -100,6 +101,7 @@ mod reopen;
 mod session;
 mod view_state;
 
+pub use agent_undo::{AgentEdit, RevertReport};
 pub use derived::{changed_nodes, normalize};
 pub use doc_state::{DocState, History, HistoryEntry, Interaction, PREVIEW_READ_ONLY, Preedit, TextEdit, VersionPreview};
 pub use error::{EngineError, Result, bad};

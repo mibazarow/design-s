@@ -313,6 +313,7 @@ impl ToolHost for SessionHost {
             "set_properties" => self.set_properties(args),
             "delete_nodes" => self.delete_nodes(args),
             "batch" => self.batch(args),
+            "command_search" => self.command_search(args),
             "run_command" => self.run_command(args),
             "describe_command" => self.describe_command(args),
             "create_screen" => self.create_screen(args),
@@ -335,6 +336,8 @@ impl ToolHost for SessionHost {
             "clipboard_paste" => self.clipboard_paste(args),
             "browser" => self.browser(args),
             "site_copy" => self.site_copy(args),
+            "site_copy_capture" => self.site_copy_capture(args),
+            "site_copy_apply" => self.site_copy_apply(args),
             "webfetch" => self.webfetch(args),
             "websearch" => self.websearch(args),
             "asset_download" => self.asset_download(args),
@@ -378,6 +381,7 @@ pub fn design_state(session: &mut Session) -> Option<DesignState> {
         selection,
         zoom: Some(format!("{:.0}%", ds.view.zoom * 100.0)),
         viewport: Some(format!("{:.0}×{:.0}", ds.view.vw, ds.view.vh)),
+        snapshot: Some(crate::context::DocSnapshot::new(ds.doc.clone(), ds.page, ds.revision)),
         ..DesignState::default()
     })
 }

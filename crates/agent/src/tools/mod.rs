@@ -117,19 +117,58 @@ impl ToolEnvelope {
     /// The text the model receives: compact JSON, then the hint on its own line. Base64 image
     /// payloads are replaced by a length marker; the image itself travels as a separate part.
     pub fn to_text(&self) -> String {
-        let mut value = json!({"ok": self.ok, "data": self.data});
-        if let Some(error) = &self.error
-            && let Some(obj) = value.as_object_mut()
-        {
-            obj.insert("error".to_string(), json!({"code": error.code, "message": error.message}));
-        }
-        redact_images(&mut value);
-        let mut text = serde_json::to_string(&value).unwrap_or_else(|_| "{\"ok\":false}".to_string());
+        let mut text = if has_image_payload(&self.data) {
+            let mut value = json!({"ok": self.ok, "data": self.data});
+            if let Some(error) = &self.error
+                && let Some(obj) = value.as_object_mut()
+            {
+                obj.insert("error".to_string(), json!({"code": error.code, "message": error.message}));
+            }
+            redact_images(&mut value);
+            serde_json::to_string(&value).unwrap_or_else(|_| "{\"ok\":false}".to_string())
+        } else {
+            // The common case: borrow `data` instead of cloning a potentially large inspection
+            // tree into a Value just to serialize it straight back to text.
+            #[derive(serde::Serialize)]
+            struct ErrorRef<'a> {
+                code: &'a str,
+                message: &'a str,
+            }
+            #[derive(serde::Serialize)]
+            struct EnvelopeRef<'a> {
+                ok: bool,
+                data: &'a Value,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                error: Option<ErrorRef<'a>>,
+            }
+            let envelope = EnvelopeRef {
+                ok: self.ok,
+                data: &self.data,
+                error: self.error.as_ref().map(|error| ErrorRef { code: &error.code, message: &error.message }),
+            };
+            serde_json::to_string(&envelope).unwrap_or_else(|_| "{\"ok\":false}".to_string())
+        };
         if let Some(hint) = &self.hint {
             text.push_str("\nHint: ");
             text.push_str(hint);
         }
         text
+    }
+}
+
+/// Whether any object under `value` carries an `image.data` payload that must not reach the text.
+fn has_image_payload(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::Object(image)) = map.get("image")
+                && image.get("data").and_then(Value::as_str).is_some_and(|data| !data.is_empty())
+            {
+                return true;
+            }
+            map.values().any(has_image_payload)
+        }
+        Value::Array(items) => items.iter().any(has_image_payload),
+        _ => false,
     }
 }
 
@@ -227,14 +266,16 @@ fn integer(desc: &str) -> Value {
     json!({"type": "integer", "description": desc})
 }
 
-/// The design tools that are always in the schemas (the 16 of §4.3).
-pub const CORE_TOOL_COUNT: usize = 16;
+/// The design tools that are always in the schemas: the 16 of §4.3 plus `command_search`, which
+/// R36 needs for the compact command catalog.
+pub const CORE_TOOL_COUNT: usize = 17;
 
 /// The meta tool that turns groups on. It is always callable but is not one of the 16 design tools.
 pub const META_TOOLS: &[&str] = &["enable_tools"];
 
-/// The shipped tool catalog: 16 core design tools, the `enable_tools` meta tool and 18 grouped
-/// tools (§4.3). Every tool here is implemented by the session host.
+/// The shipped tool catalog: 17 core design tools (the 16 of §4.3 plus `command_search`), the
+/// `enable_tools` meta tool and 18 grouped tools (§4.3). Every tool here is implemented by the
+/// session host.
 pub fn default_catalog() -> Vec<ToolSpec> {
     use ToolGroup::*;
     vec![
@@ -323,8 +364,18 @@ pub fn default_catalog() -> Vec<ToolSpec> {
             parameters: object(json!({"commands": {"type": "array", "items": {"type": "object"}, "description": "Steps: {command, params}."}})),
         },
         ToolSpec {
+            name: "command_search",
+            description: "Find engine commands by words in their id, label or parameters. The prompt lists command groups with counts; use this to get the ids, then describe_command for parameters.",
+            group: Core,
+            read_only: true,
+            parameters: object(json!({
+                "query": string("Words to look for, e.g. 'frame' or 'text set'."),
+                "limit": integer("Most results to return (1-100, default 30).")
+            })),
+        },
+        ToolSpec {
             name: "run_command",
-            description: "Run any engine command by id. Use describe_command when the id or params are unsure.",
+            description: "Run any engine command by id. Use command_search or describe_command when the id or params are unsure.",
             group: Core,
             read_only: false,
             parameters: object(json!({"id": string("Dotted command id."), "params": {"type": "object", "description": "Command parameters."}})),
@@ -581,7 +632,7 @@ mod tests {
         assert_eq!(core, CORE_TOOL_COUNT + META_TOOLS.len());
         let grouped = specs.iter().filter(|s| !s.group.is_core()).count();
         assert_eq!(grouped, 18);
-        assert_eq!(specs.len(), 34 + META_TOOLS.len());
+        assert_eq!(specs.len(), 35 + META_TOOLS.len());
     }
 
     #[test]

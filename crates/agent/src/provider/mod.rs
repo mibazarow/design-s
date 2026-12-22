@@ -14,6 +14,7 @@ pub use profiles::{Profile, ProfileError, Profiles};
 pub use secret::{Secret, mask, scrub};
 
 use std::fmt;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -139,7 +140,8 @@ pub struct ToolSchema {
 pub struct ChatRequest {
     pub model: String,
     pub messages: Vec<Message>,
-    pub tools: Vec<ToolSchema>,
+    /// Shared so the same schema set is not rebuilt and cloned on every step of a turn.
+    pub tools: Arc<Vec<ToolSchema>>,
     pub temperature: Option<f32>,
     /// Cap on the answer; the provider's own default applies when `None`.
     pub max_tokens: Option<u32>,
@@ -147,7 +149,7 @@ pub struct ChatRequest {
 
 impl ChatRequest {
     pub fn new(model: impl Into<String>, messages: Vec<Message>) -> Self {
-        Self { model: model.into(), messages, tools: Vec::new(), temperature: None, max_tokens: None }
+        Self { model: model.into(), messages, tools: Arc::new(Vec::new()), temperature: None, max_tokens: None }
     }
 
     /// The OpenAI wire shape. Only fields this application sets are emitted; unknown provider

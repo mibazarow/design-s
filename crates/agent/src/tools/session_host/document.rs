@@ -218,6 +218,68 @@ impl SessionHost {
         }))
     }
 
+    /// Ranked search over the engine command catalog: the compact catalog the prompt points to
+    /// (R36). Every registered command is reachable through it; a test walks the whole catalog.
+    pub(super) fn command_search(&mut self, args: &Value) -> ToolEnvelope {
+        let Some(query) = args.get("query").and_then(Value::as_str).map(str::trim).filter(|q| !q.is_empty()) else {
+            return missing("query").with_hint("send {\"query\": \"frame\"} or similar words; describe_command gives parameters");
+        };
+        let limit = args.get("limit").and_then(Value::as_u64).map_or(30, |n| n.clamp(1, 100) as usize);
+        let needle = query.to_lowercase();
+        let terms: Vec<&str> = needle.split_whitespace().filter(|t| !t.is_empty()).collect();
+        let mut scored: Vec<(u32, &figcraft_engine::CommandSpec)> = all_commands()
+            .iter()
+            .filter_map(|spec| {
+                let haystack = format!("{} {} {}", spec.id, spec.label, spec.params).to_lowercase();
+                if !terms.iter().all(|term| haystack.contains(term)) {
+                    return None;
+                }
+                let id = spec.id.to_lowercase();
+                let label = spec.label.to_lowercase();
+                let mut score = 0u32;
+                if id == needle {
+                    score += 100;
+                } else if id.starts_with(&needle) {
+                    score += 50;
+                } else if id.contains(&needle) {
+                    score += 30;
+                }
+                for term in &terms {
+                    if id.contains(term) {
+                        score += 10;
+                    }
+                    if label.contains(term) {
+                        score += 5;
+                    }
+                    if spec.params.to_lowercase().contains(term) {
+                        score += 1;
+                    }
+                }
+                Some((score, spec))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(b.1.id)));
+        let total = scored.len();
+        let commands: Vec<Value> = scored
+            .iter()
+            .take(limit)
+            .map(|(_, spec)| {
+                json!({
+                    "id": spec.id,
+                    "group": spec.id.split('.').next().unwrap_or("other"),
+                    "label": spec.label,
+                    "undoable": spec.history,
+                })
+            })
+            .collect();
+        if commands.is_empty() {
+            return ToolEnvelope::ok(json!({"total": 0, "shown": 0, "commands": []}))
+                .with_hint(format!("no command matches `{query}`; try a shorter word or a group name"));
+        }
+        ToolEnvelope::ok(json!({"total": total, "shown": commands.len(), "commands": commands}))
+            .with_hint("describe_command gives the parameters of one id; run_command runs any id")
+    }
+
     pub(super) fn list_commands(&mut self, args: &Value) -> ToolEnvelope {
         let filter = args.get("filter").and_then(Value::as_str).unwrap_or("").to_lowercase();
         let list: Vec<Value> = all_commands()

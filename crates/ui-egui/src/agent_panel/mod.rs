@@ -5,7 +5,7 @@
 //! and command registry. The document therefore stays live and undoable, and the window keeps
 //! drawing while the model thinks.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -54,6 +54,13 @@ struct PendingTool {
     since: std::time::Instant,
 }
 
+/// What the "Undo turn" button needs: the recorded document edits and their document.
+struct TurnUndo {
+    steps: usize,
+    doc_uid: u64,
+    edits: Vec<figcraft_engine::AgentEdit>,
+}
+
 enum UiEvent {
     Text(String),
     /// The provider started a reasoning stream: say so instead of looking frozen.
@@ -90,15 +97,19 @@ pub struct AgentRuntime {
     stop: Option<StopToken>,
     /// Notes typed while the run is in flight, delivered at the next step boundary.
     interventions: Option<InterventionQueue>,
-    turn_undo: Option<(usize, u64)>,
+    turn_undo: Option<TurnUndo>,
+    /// Document edits of the run in flight, for granular turn undo (R38).
+    turn_edits: Vec<figcraft_engine::AgentEdit>,
     state: Arc<Mutex<Option<DesignState>>>,
     attachments: Attachments,
     attachment_message: String,
     attachment_is_error: bool,
     /// The conversation found under another path, while the banner offers it.
     history_offer: Option<HistoryOffer>,
-    /// The path, revision and fingerprint the offer was looked up for (no lookup every frame).
-    history_checked: Option<(PathBuf, u64, String)>,
+    /// The path the offer was last looked up for (no lookup on every edit: a document's own
+    /// history changes on every agent edit, and scanning the history folder per revision froze
+    /// the UI during a run).
+    history_checked: Option<PathBuf>,
     /// A dismissed offer: the path and fingerprint it was dismissed for.
     history_dismissed: Option<(PathBuf, String)>,
     /// The last turn ended at a stop; the user can continue from the same transcript.
@@ -109,6 +120,17 @@ pub struct AgentRuntime {
     /// The document whose past turns are in `lines` (None for an unsaved document).
     chat_doc: Option<PathBuf>,
     chat_ready: bool,
+    /// The full model-visible conversation of the current chat: the saved history plus the turns
+    /// of this session. Kept in memory so a follow-up ("now fix the headline") continues the
+    /// same conversation even before the document has ever been saved, without re-reading the
+    /// history file every turn.
+    conversation: Vec<Message>,
+    /// The document fingerprint after the last turn/sync, for carrying the chat across Save As.
+    chat_fingerprint: Option<String>,
+    /// The document revision `chat_fingerprint` was last updated at.
+    chat_revision: Option<u64>,
+    /// The document revision and view the shared design state was last computed for.
+    state_signature: Option<(u64, u64, u64, u64)>,
     /// A write/export/download/paste waiting for the approval card (R14).
     pending_tool: Option<PendingTool>,
     /// Tools the user allowed for the rest of this turn.
@@ -132,6 +154,7 @@ impl Default for AgentRuntime {
             stop: None,
             interventions: None,
             turn_undo: None,
+            turn_edits: Vec::new(),
             state: Arc::new(Mutex::new(None)),
             attachments: Attachments::new(),
             attachment_message: String::new(),
@@ -144,6 +167,10 @@ impl Default for AgentRuntime {
             window_sized: false,
             chat_doc: None,
             chat_ready: false,
+            conversation: Vec::new(),
+            chat_fingerprint: None,
+            chat_revision: None,
+            state_signature: None,
             pending_tool: None,
             approved_tools: std::collections::HashSet::new(),
         }
@@ -163,7 +190,8 @@ impl AgentRuntime {
     }
 }
 
-/// The worker's side of the tool calls: the UI answers each one on its own thread.
+/// The worker's side of the tool calls: document edits go to the UI thread, while network and
+/// browser work runs right here on the agent worker so the window keeps drawing (R36).
 struct UiToolHost {
     tool_tx: mpsc::Sender<ToolRequest>,
     event_tx: mpsc::Sender<UiEvent>,
@@ -172,24 +200,60 @@ struct UiToolHost {
     state: Arc<Mutex<Option<DesignState>>>,
     /// Commands that changed the document, for undoing the whole turn.
     steps: usize,
+    /// Network policy and search endpoint for the worker-side tools.
+    net: figcraft_agent::net::FetchOptions,
+    search_base: Option<String>,
+}
+
+impl UiToolHost {
+    /// A host over an empty session for tools that never touch the document. Those tools only
+    /// read the network policy / search endpoint from `services`.
+    fn local_host(&self) -> SessionHost {
+        let mut host = SessionHost::new(Session::empty());
+        host.services_mut().net = self.net.clone();
+        host.services_mut().search_base = self.search_base.clone();
+        host
+    }
+
+    /// Sends one document tool call to the UI thread and waits for its answer.
+    fn call_ui(&mut self, name: &str, args: Value) -> ToolEnvelope {
+        let (reply, answer) = mpsc::sync_channel(1);
+        if self.tool_tx.send(ToolRequest { name: name.to_string(), args, reply }).is_err() {
+            return ToolEnvelope::err("no_ui", "the app is not answering tool calls");
+        }
+        match answer.recv_timeout(Duration::from_secs(330)) {
+            Ok(envelope) => envelope,
+            Err(_) => ToolEnvelope::err("no_ui", "the app did not answer the tool call in time"),
+        }
+    }
 }
 
 impl ToolHost for UiToolHost {
     fn call(&mut self, name: &str, args: &Value) -> ToolEnvelope {
         let _ = self.event_tx.send(UiEvent::ToolCall { name: name.to_string(), args: args.clone() });
         self.ctx.request_repaint();
-        let (reply, answer) = mpsc::sync_channel(1);
-        if self.tool_tx.send(ToolRequest { name: name.to_string(), args: args.clone(), reply }).is_err() {
-            return ToolEnvelope::err("no_ui", "the app is not answering tool calls");
-        }
-        let envelope = match answer.recv_timeout(Duration::from_secs(330)) {
-            Ok(envelope) => envelope,
-            Err(_) => ToolEnvelope::err("no_ui", "the app did not answer the tool call in time"),
+        let envelope = if matches!(name, "browser" | "webfetch" | "websearch") {
+            // Chrome / HTTP work happens on this worker thread; the UI is untouched.
+            self.local_host().call(name, args)
+        } else if name == "site_copy" {
+            // Chrome capture runs here; only the fast document batch is sent to the UI thread.
+            let captured = self.local_host().call("site_copy_capture", args);
+            if captured.ok {
+                // `captured.data` carries the page's clips: move it into the UI request without a copy.
+                self.call_ui("site_copy_apply", serde_json::json!({"captured": captured.data}))
+            } else {
+                captured
+            }
+        } else {
+            self.call_ui(name, args.clone())
         };
         if envelope.ok && may_mutate(name) {
             self.steps += 1;
         }
-        let _ = self.event_tx.send(UiEvent::ToolResult { name: name.to_string(), ok: envelope.ok, text: envelope.to_text() });
+        // The feed shows one short line per tool result; do not ship a 30 KB payload over the
+        // channel only for the panel to cut it to 1 200 characters.
+        let shown: String = envelope.to_text().chars().take(1_200).collect();
+        let _ = self.event_tx.send(UiEvent::ToolResult { name: name.to_string(), ok: envelope.ok, text: shown });
         self.ctx.request_repaint();
         envelope
     }
@@ -203,11 +267,14 @@ impl ToolHost for UiToolHost {
 struct TeeProvider<'a> {
     inner: &'a OpenAiProvider,
     tx: mpsc::Sender<UiEvent>,
+    /// Wakes the window for every streamed chunk: an idle egui window draws no frames, so without
+    /// this the answer and the "Thinking…" badge only appeared on the next tool call or at Done.
+    ctx: egui::Context,
 }
 
 impl Provider for TeeProvider<'_> {
     fn stream(&self, request: &figcraft_agent::provider::ChatRequest, sink: &mut dyn EventSink) -> Result<(), ProviderError> {
-        let mut tee = TeeSink { inner: sink, tx: self.tx.clone(), thinking: false };
+        let mut tee = TeeSink { inner: sink, tx: self.tx.clone(), ctx: self.ctx.clone(), thinking: false };
         self.inner.stream(request, &mut tee)
     }
 }
@@ -215,6 +282,7 @@ impl Provider for TeeProvider<'_> {
 struct TeeSink<'a> {
     inner: &'a mut dyn EventSink,
     tx: mpsc::Sender<UiEvent>,
+    ctx: egui::Context,
     thinking: bool,
 }
 
@@ -223,10 +291,12 @@ impl EventSink for TeeSink<'_> {
         match &event {
             StreamEvent::Text(text) => {
                 let _ = self.tx.send(UiEvent::Text(text.clone()));
+                self.ctx.request_repaint();
             }
             StreamEvent::Reasoning(_) if !self.thinking => {
                 self.thinking = true;
                 let _ = self.tx.send(UiEvent::Reasoning);
+                self.ctx.request_repaint();
             }
             _ => {}
         }
@@ -299,16 +369,70 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context) {
     handle_actions(app, actions, ctx);
 }
 
-/// Loads the open document's saved conversation into the visible transcript when the document
-/// changes. The model context is loaded separately by `start_run`; this is the same history, shown.
+/// The visible chat keeps the recent tail; the model context in `conversation` is not trimmed.
+const MAX_CHAT_LINES: usize = 500;
+
+fn trim_chat_lines(lines: &mut Vec<Line>) {
+    let excess = lines.len().saturating_sub(MAX_CHAT_LINES);
+    if excess > 0 {
+        lines.drain(..excess);
+    }
+}
+
+/// Loads the open document's conversation into the visible transcript and the model context when
+/// the document changes. A chat that already belongs to this document is kept as it is: past
+/// turns stay in the feed and in `conversation`, and typing a follow-up continues the same
+/// conversation instead of starting over.
 fn sync_chat(app: &mut FigApp) {
     let path = app.session.ds().ok().and_then(|ds| ds.path.as_ref().map(PathBuf::from));
+    let revision = app.session.ds().ok().map(|ds| ds.revision);
     if app.agent.chat_ready && app.agent.chat_doc == path {
+        // Keep the fingerprint current after manual edits between turns, so a later Save As is
+        // still recognised as the same document.
+        if !app.agent.running && !app.agent.conversation.is_empty() && revision != app.agent.chat_revision {
+            app.agent.chat_revision = revision;
+            app.agent.chat_fingerprint = app.session.doc().ok().map(document_fingerprint);
+        }
         return;
+    }
+    let store = app.services.config_dir().map(|dir| HistoryStore::new(dir.join("history")));
+    if app.agent.chat_ready && !app.agent.conversation.is_empty() {
+        let previous = app.agent.chat_doc.clone();
+        let current_fp = app.session.doc().ok().map(document_fingerprint);
+        match (previous, path.as_ref()) {
+            // An unsaved document was saved for the first time: keep the chat and persist it.
+            (None, Some(new)) if app.agent.chat_fingerprint.is_some() && app.agent.chat_fingerprint == current_fp => {
+                if let Some(store) = &store {
+                    persist_conversation(store, new, &app.agent.conversation, current_fp.clone());
+                }
+                app.agent.chat_doc = Some(new.clone());
+                app.agent.chat_fingerprint = current_fp;
+                app.agent.chat_revision = revision;
+                return;
+            }
+            // The same document saved under another path: move its history with it.
+            (Some(old), Some(new)) if &old != new => {
+                let same_doc = app.agent.chat_fingerprint.is_some() && app.agent.chat_fingerprint == current_fp;
+                if same_doc
+                    && let Some(store) = &store
+                    && !store.has_history(new)
+                {
+                    let _ = store.move_path(&old, new);
+                    app.agent.chat_doc = Some(new.clone());
+                    app.agent.chat_fingerprint = current_fp;
+                    app.agent.chat_revision = revision;
+                    return;
+                }
+            }
+            _ => {}
+        }
     }
     app.agent.chat_ready = true;
     app.agent.chat_doc = path.clone();
     app.agent.lines.clear();
+    app.agent.conversation.clear();
+    app.agent.chat_fingerprint = None;
+    app.agent.chat_revision = revision;
     let Some(path) = path else {
         return;
     };
@@ -316,7 +440,19 @@ fn sync_chat(app: &mut FigApp) {
         return;
     };
     let messages = HistoryStore::new(dir.join("history")).messages(&path);
+    app.agent.conversation = messages.clone();
     app.agent.lines = chat_lines(messages);
+    trim_chat_lines(&mut app.agent.lines);
+    app.agent.chat_fingerprint = app.session.doc().ok().map(document_fingerprint);
+}
+
+/// Writes an in-memory conversation (from a document that had no path yet) under a new path.
+fn persist_conversation(store: &HistoryStore, path: &Path, conversation: &[Message], fingerprint: Option<String>) {
+    let prompt = conversation.iter().find(|m| m.role == Role::User).map(|m| m.text.clone()).unwrap_or_default();
+    let answer =
+        conversation.iter().rev().find(|m| m.role == Role::Assistant && !m.text.trim().is_empty()).map(|m| m.text.clone()).unwrap_or_default();
+    let record = HistoryRecord::now(prompt, answer).with_messages(conversation.to_vec()).with_fingerprint(fingerprint);
+    let _ = store.append(path, &record);
 }
 
 fn chat_lines(messages: Vec<Message>) -> Vec<Line> {
@@ -366,13 +502,44 @@ fn handle_actions(app: &mut FigApp, actions: WindowActions, ctx: &egui::Context)
         deny_pending(app, "the user declined the action");
     }
     if actions.undo > 0 {
-        app.agent.turn_undo = None;
-        for _ in 0..actions.undo {
-            let _ = app.run("edit.undo", serde_json::json!({}));
-        }
+        undo_turn(app);
     }
     if actions.run {
         start_run(app, ctx);
+    }
+}
+
+/// Rolls back the last turn's agent edits with a three-way merge: user edits made after the turn
+/// stay, conflicts are shown in the status line, and the rollback is one normal undo step (R38).
+fn undo_turn(app: &mut FigApp) {
+    let Some(turn) = app.agent.turn_undo.take() else { return };
+    match app.session.revert_agent_edits(&turn.edits) {
+        Ok(report) => {
+            if report.changed {
+                app.agent.can_continue = false;
+            }
+            let removed = report.removed_nodes.to_string();
+            let restored = report.restored_nodes.to_string();
+            let reverted = report.reverted_nodes.to_string();
+            if report.conflicts.is_empty() {
+                app.agent.status = trf(
+                    "Turn undone: {removed} removed, {restored} restored, {reverted} reverted.",
+                    &[("removed", &removed), ("restored", &restored), ("reverted", &reverted)],
+                );
+            } else {
+                let shown: Vec<String> = report.conflicts.iter().take(3).cloned().collect();
+                let mut list = shown.join("; ");
+                let more = report.conflicts.len().saturating_sub(shown.len());
+                if more > 0 {
+                    list.push_str(&trf(" (+{n} more)", &[("n", &more.to_string())]));
+                }
+                let n = report.conflicts.len().to_string();
+                app.agent.status = trf("Turn undone; {n} conflicting edits were left as is: {list}", &[("n", &n), ("list", &list)]);
+            }
+        }
+        Err(error) => {
+            app.agent.status = trf("Couldn't undo the turn: {error}", &[("error", &error.to_string())]);
+        }
     }
 }
 
@@ -401,8 +568,13 @@ fn drain_tools(app: &mut FigApp) {
     if app.agent.pending_tool.is_some() {
         return;
     }
-    if let Ok(mut state) = app.agent.state.lock() {
-        *state = figcraft_agent::tools::design_state(&mut app.session);
+    // The design state is recomputed only when the document revision or view actually changed (a
+    // user edit or pan/zoom while the model thinks); an idle panel rebuilds nothing every frame.
+    if app.agent.running {
+        let signature = design_state_signature(&app.session);
+        if signature.is_some() && signature != app.agent.state_signature {
+            refresh_design_state(app, signature);
+        }
     }
     let Some(rx) = app.agent.tool_rx.take() else {
         return;
@@ -421,6 +593,39 @@ fn execute_tool(app: &mut FigApp, mut request: ToolRequest, approved: bool) {
     if approved && let Value::Object(args) = &mut request.args {
         args.insert("confirm".into(), Value::Bool(true));
     }
+    // A full-page render can take a noticeable moment on the CPU; run it against a document
+    // snapshot on its own thread so the window keeps drawing while the screenshot is made.
+    if request.name == "screenshot"
+        && let Ok(ds) = app.session.ds()
+    {
+        let doc = ds.doc.clone();
+        let page = ds.page;
+        let args = request.args;
+        let reply = request.reply;
+        std::thread::spawn(move || {
+            let envelope = figcraft_agent::render::screenshot_envelope(&doc, page, &args);
+            let _ = reply.send(envelope);
+        });
+        return;
+    }
+    // Exports render and encode large images or vectors, sometimes for several seconds. They only
+    // read the document and write a file, so they run on a snapshot and a background thread.
+    if matches!(request.name.as_str(), "export" | "export_assets")
+        && let Some(session) = app.session.snapshot_active()
+    {
+        let name = request.name;
+        let args = request.args;
+        let reply = request.reply;
+        std::thread::spawn(move || {
+            let mut host = SessionHost::new(session);
+            let envelope = host.call(&name, &args);
+            let _ = reply.send(envelope);
+        });
+        return;
+    }
+    // Snapshot the document around the call: a changed snapshot is one recorded agent edit for
+    // granular turn undo (R38).
+    let before = app.session.ds().ok().map(|ds| (ds.uid, ds.doc.clone()));
     let session = std::mem::replace(&mut app.session, Session::empty());
     let services = std::mem::take(&mut app.agent.services);
     let mut host = SessionHost::from_parts(session, services);
@@ -428,7 +633,32 @@ fn execute_tool(app: &mut FigApp, mut request: ToolRequest, approved: bool) {
     let (session, services) = host.into_parts();
     app.session = session;
     app.agent.services = services;
+    if let Some((doc_uid, before_doc)) = before
+        && let Ok(ds) = app.session.ds()
+        && !Arc::ptr_eq(&before_doc, &ds.doc)
+    {
+        let after_doc = ds.doc.clone();
+        app.agent.turn_edits.push(figcraft_engine::AgentEdit { doc_uid, label: request.name.clone(), before: before_doc, after: after_doc });
+    }
+    // Refresh before answering the worker: its next model request reads this state, so it sees
+    // the document as the tool just left it (R31), not as it was before the edit.
+    let signature = design_state_signature(&app.session);
+    refresh_design_state(app, signature);
     let _ = request.reply.send(envelope);
+}
+
+fn design_state_signature(session: &Session) -> Option<(u64, u64, u64, u64)> {
+    let ds = session.ds().ok()?;
+    Some((ds.revision, ds.view.zoom.to_bits(), ds.view.vw.to_bits(), ds.view.vh.to_bits()))
+}
+
+/// Publishes the session's current design state to the worker's shared slot.
+fn refresh_design_state(app: &mut FigApp, signature: Option<(u64, u64, u64, u64)>) {
+    let state = figcraft_agent::tools::design_state(&mut app.session);
+    if let Ok(mut slot) = app.agent.state.lock() {
+        *slot = state;
+    }
+    app.agent.state_signature = signature;
 }
 
 fn deny_pending(app: &mut FigApp, reason: &str) {
@@ -468,11 +698,8 @@ fn drain_events(app: &mut FigApp) {
     for event in events {
         on_event(app, event);
     }
-    // A long run can queue hundreds of tool lines; keep the visible tail bounded.
-    let excess = app.agent.lines.len().saturating_sub(500);
-    if excess > 0 {
-        app.agent.lines.drain(..excess);
-    }
+    // A long conversation can queue hundreds of tool lines; keep the visible tail bounded.
+    trim_chat_lines(&mut app.agent.lines);
 }
 
 fn on_event(app: &mut FigApp, event: UiEvent) {
@@ -503,31 +730,39 @@ fn on_event(app: &mut FigApp, event: UiEvent) {
             app.agent.after_tool = true;
         }
         UiEvent::ToolResult { name, ok, text } => {
-            let shown: String = text.chars().take(1_200).collect();
             let mark = if ok { "✓" } else { "✗" };
-            app.agent.lines.push(Line { role: "tool".into(), text: format!("{mark} {name}: {shown}") });
+            app.agent.lines.push(Line { role: "tool".into(), text: format!("{mark} {name}: {text}") });
             app.agent.after_tool = true;
         }
         UiEvent::Done { outcome, added, steps, .. } => {
-            let rt = &mut app.agent;
-            rt.running = false;
-            rt.stop = None;
-            rt.interventions = None;
-            rt.pending_tool = None;
-            rt.approved_tools.clear();
-            rt.turn_undo = Some((steps, app.session.ds().ok().map(|ds| ds.revision).unwrap_or(0)));
-            rt.tool_rx = None;
-            rt.event_rx = None;
-            rt.can_continue = matches!(outcome, RunOutcome::Stopped { .. });
-            rt.status = outcome_text(&outcome, steps);
-            // The turn is over: the bytes go, the history keeps the names, types and text (R27.1).
-            // The live events already appended the answer to `lines`; replacing them would erase
-            // the earlier turns of the chat.
-            rt.attachments.clear();
-            rt.attachment_message.clear();
-            rt.attachment_is_error = false;
-            let prompt = rt.last_prompt.clone();
-            save_history(app, &prompt, &added, &outcome);
+            let doc_uid = app.session.ds().ok().map(|ds| ds.uid).unwrap_or(0);
+            let edits = std::mem::take(&mut app.agent.turn_edits);
+            let prompt = {
+                let rt = &mut app.agent;
+                rt.running = false;
+                rt.stop = None;
+                rt.interventions = None;
+                rt.pending_tool = None;
+                rt.approved_tools.clear();
+                rt.turn_undo = Some(TurnUndo { steps, doc_uid, edits });
+                rt.tool_rx = None;
+                rt.event_rx = None;
+                rt.can_continue = matches!(outcome, RunOutcome::Stopped { .. });
+                rt.status = outcome_text(&outcome, steps);
+                // The turn is over: the bytes go, the history keeps the names, types and text (R27.1).
+                // The live events already appended the answer to `lines`; replacing them would erase
+                // the earlier turns of the chat.
+                rt.attachments.clear();
+                rt.attachment_message.clear();
+                rt.attachment_is_error = false;
+                // The next message in this chat continues from everything this turn added, even
+                // when the document has no path and nothing was written to disk.
+                rt.conversation.extend(added.iter().cloned());
+                rt.last_prompt.clone()
+            };
+            let fingerprint = save_history(app, &prompt, &added, &outcome);
+            app.agent.chat_fingerprint = fingerprint;
+            app.agent.chat_revision = app.session.ds().ok().map(|ds| ds.revision);
         }
     }
 }
@@ -546,23 +781,25 @@ fn may_mutate(name: &str) -> bool {
     matches!(name, "create_node" | "set_properties" | "delete_nodes" | "batch" | "run_command" | "undo" | "redo" | "asset_download" | "site_copy")
 }
 
-fn save_history(app: &mut FigApp, prompt: &str, added: &[Message], outcome: &RunOutcome) {
-    let Some(dir) = app.services.config_dir() else {
-        return;
-    };
-    let Some(path) = app.session.ds().ok().and_then(|ds| ds.path.clone()) else {
-        return;
-    };
+/// Saves the turn to the document's history file when it has a path; returns the document
+/// fingerprint after the turn either way (an unsaved chat still needs it to survive its save).
+fn save_history(app: &mut FigApp, prompt: &str, added: &[Message], outcome: &RunOutcome) -> Option<String> {
     let fingerprint = app.session.doc().ok().map(document_fingerprint);
-    let answer: String = added
-        .iter()
-        .filter(|m| m.role == Role::Assistant)
-        .map(|m| m.text.as_str())
-        .filter(|text| !text.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let record = HistoryRecord::now(prompt, answer).with_messages(added.to_vec()).with_turn(outcome.steps()).with_fingerprint(fingerprint);
-    let _ = HistoryStore::new(dir.join("history")).append(std::path::Path::new(&path), &record);
+    if let Some(dir) = app.services.config_dir()
+        && let Some(path) = app.session.ds().ok().and_then(|ds| ds.path.clone())
+    {
+        let answer: String = added
+            .iter()
+            .filter(|m| m.role == Role::Assistant)
+            .map(|m| m.text.as_str())
+            .filter(|text| !text.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let record =
+            HistoryRecord::now(prompt, answer).with_messages(added.to_vec()).with_turn(outcome.steps()).with_fingerprint(fingerprint.clone());
+        let _ = HistoryStore::new(dir.join("history")).append(std::path::Path::new(&path), &record);
+    }
+    fingerprint
 }
 
 fn start_run(app: &mut FigApp, ctx: &egui::Context) {
@@ -600,13 +837,16 @@ fn start_run(app: &mut FigApp, ctx: &egui::Context) {
     }
     let images = app.agent.attachments.images();
     let path = app.session.ds().ok().and_then(|ds| ds.path.clone());
-    let store = HistoryStore::new(dir.join("history"));
-    let prior = path.as_ref().map(|path| store.messages(std::path::Path::new(path))).unwrap_or_default();
+    // The chat in memory already holds the document's history and this session's turns; the old
+    // code re-read the whole history file on every message and started from nothing for an
+    // unsaved document, so a follow-up looked like a brand-new conversation.
+    let prior = app.agent.conversation.clone();
     let prior_len = prior.len();
 
     let (tool_tx, tool_rx) = mpsc::channel();
     let (event_tx, event_rx) = mpsc::channel();
-    let state = Arc::new(Mutex::new(None));
+    let initial_signature = design_state_signature(&app.session);
+    let state = Arc::new(Mutex::new(figcraft_agent::tools::design_state(&mut app.session)));
     let stop = StopToken::new();
     let interventions = InterventionQueue::new();
     let worker_interventions = interventions.clone();
@@ -618,10 +858,20 @@ fn start_run(app: &mut FigApp, ctx: &egui::Context) {
     let worker_stop = stop.clone();
     let worker_events = event_tx.clone();
     let worker_ctx = ctx.clone();
+    let worker_net = app.agent.services.net.clone();
+    let worker_search_base = app.agent.services.search_base.clone();
     std::thread::spawn(move || {
         let provider = OpenAiProvider::new(worker_profile.base_url.clone(), worker_profile.api_key.clone());
-        let tee = TeeProvider { inner: &provider, tx: worker_events.clone() };
-        let mut host = UiToolHost { tool_tx, event_tx: worker_events.clone(), ctx: worker_ctx.clone(), state: worker_state, steps: 0 };
+        let tee = TeeProvider { inner: &provider, tx: worker_events.clone(), ctx: worker_ctx.clone() };
+        let mut host = UiToolHost {
+            tool_tx,
+            event_tx: worker_events.clone(),
+            ctx: worker_ctx.clone(),
+            state: worker_state,
+            steps: 0,
+            net: worker_net,
+            search_base: worker_search_base,
+        };
         let library = SkillLibrary::embedded();
         let mut system = system_with_skills(&library, &worker_prompt);
         system.push_str("\n\n");
@@ -660,11 +910,12 @@ fn start_run(app: &mut FigApp, ctx: &egui::Context) {
     rt.running = true;
     rt.after_tool = false;
     rt.status = tr("Working…").to_string();
-    rt.lines.clear();
+    // The earlier turns stay in the feed: the chat is one continuing conversation.
     rt.prompt.clear();
     rt.can_continue = false;
     let shown_prompt = if prompt.is_empty() { tr("Attachments").to_string() } else { prompt.clone() };
     rt.lines.push(Line { role: "user".into(), text: shown_prompt });
+    trim_chat_lines(&mut rt.lines);
     rt.last_prompt = prompt;
     rt.attachment_message.clear();
     rt.attachment_is_error = false;
@@ -674,7 +925,9 @@ fn start_run(app: &mut FigApp, ctx: &egui::Context) {
     rt.interventions = Some(interventions);
     rt.pending_tool = None;
     rt.approved_tools.clear();
+    rt.turn_edits.clear();
     rt.state = state;
+    rt.state_signature = initial_signature;
 }
 
 #[cfg(test)]
@@ -697,5 +950,67 @@ mod tests {
         assert!(lines[1].text.contains("create_node"));
         assert!(lines[3].text.contains("The card is ready"));
         assert_eq!(lines[4].text, "make it blue");
+    }
+
+    #[test]
+    fn trim_chat_lines_keeps_the_recent_tail() {
+        let mut lines: Vec<Line> = (0..MAX_CHAT_LINES + 7).map(|i| Line { role: "tool".into(), text: i.to_string() }).collect();
+        trim_chat_lines(&mut lines);
+        assert_eq!(lines.len(), MAX_CHAT_LINES);
+        assert_eq!(lines.first().map(|l| l.text.as_str()), Some("7"));
+    }
+
+    #[test]
+    fn undo_turn_reverts_the_agent_edit_and_keeps_later_user_edits() {
+        let mut u = crate::layers_drag_tests::Ui::new(Session::new());
+        let page = u.app.session.page().expect("page");
+        let created = u
+            .app
+            .session
+            .execute(
+                "node.create",
+                &serde_json::json!({"type": "rectangle", "parent": page, "x": 0, "y": 0, "width": 100, "height": 50, "name": "Card"}),
+            )
+            .expect("create");
+        let id = created["id"].as_u64().expect("id");
+        let ds = u.app.session.ds().expect("doc state");
+        let doc_uid = ds.uid;
+        let before = ds.doc.clone();
+        u.app.session.execute("node.set", &serde_json::json!({"ids": [id], "props": {"name": "Hero card"}})).expect("agent edit");
+        let after = u.app.session.ds().expect("doc state").doc.clone();
+        u.app.agent.turn_undo =
+            Some(TurnUndo { steps: 1, doc_uid, edits: vec![figcraft_engine::AgentEdit { doc_uid, label: "set_properties".into(), before, after }] });
+        // The user adds a layer after the turn and changes the card's fill (a field the agent did not touch).
+        u.app
+            .session
+            .execute(
+                "node.create",
+                &serde_json::json!({"type": "rectangle", "parent": page, "x": 200, "y": 0, "width": 20, "height": 20, "name": "User note"}),
+            )
+            .expect("user node");
+        u.app.session.execute("node.set", &serde_json::json!({"ids": [id], "props": {"fill": "#00aa00"}})).expect("user edit");
+        undo_turn(&mut u.app);
+        let doc = u.app.session.doc().expect("doc");
+        let node = doc.node(figcraft_engine::doc::NodeId(id)).expect("card still there");
+        assert_eq!(node.name, "Card", "the agent's rename is reverted");
+        assert!(node.fills != Vec::new(), "the user's fill stays");
+        assert_eq!(doc.find_by_name("User note", None).len(), 1, "the user's layer stays");
+        assert!(u.app.agent.status.contains("Turn undone"), "{}", u.app.agent.status);
+        assert!(u.app.agent.turn_undo.is_none(), "the turn undo is consumed");
+    }
+
+    #[test]
+    fn an_unsaved_chats_conversation_persists_when_the_document_gets_a_path() {
+        let dir = std::env::temp_dir().join(format!("design-s-agent-conversation-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let store = HistoryStore::new(&dir);
+        let doc = dir.join("saved.figcraft");
+        let conversation = vec![Message::user("make a card"), Message::assistant("Made the card.")];
+        persist_conversation(&store, &doc, &conversation, Some("fp1".into()));
+        assert_eq!(store.messages(&doc), conversation);
+        assert_eq!(store.last_fingerprint(&doc).as_deref(), Some("fp1"));
+        assert!(store.has_history(&doc));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

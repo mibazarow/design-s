@@ -45,13 +45,14 @@ pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActio
             }
         }
         if !rt.running
-            && let Some((steps, revision)) = rt.turn_undo
-            && app.session.ds().ok().map(|ds| ds.revision) == Some(revision)
+            && let Some((steps, doc_uid)) = rt.turn_undo.as_ref().filter(|turn| !turn.edits.is_empty()).map(|turn| (turn.steps.max(1), turn.doc_uid))
+            && app.session.ds().ok().map(|ds| ds.uid) == Some(doc_uid)
         {
             let undo = ui.small_button(format!("{} {steps}", tr("Undo turn")));
             a11y::named_button(&undo, &format!("{} {steps}", tr("Undo turn")));
             if undo.clicked() {
-                actions.undo = steps;
+                // Any positive value asks for the granular turn rollback; it works after user edits.
+                actions.undo = steps.max(1);
             }
         }
     });
@@ -219,7 +220,14 @@ pub(super) fn window_content(app: &mut FigApp, ui: &mut egui::Ui) -> WindowActio
 /// One message in the chat: the user on the right, the agent and tool activity on the left.
 fn chat_line(ui: &mut egui::Ui, line: &Line) {
     let t = Tokens::get(ui.ctx());
-    let shown: String = line.text.chars().take(if line.role == "tool" { 900 } else { 4_000 }).collect();
+    let limit = if line.role == "tool" { 900 } else { 4_000 };
+    // Short lines are borrowed as-is; only an oversized line is cut, once per frame it is drawn.
+    let shown: std::borrow::Cow<'_, str> = if line.text.len() <= limit || line.text.chars().count() <= limit {
+        std::borrow::Cow::Borrowed(line.text.as_str())
+    } else {
+        std::borrow::Cow::Owned(line.text.chars().take(limit).collect())
+    };
+    let shown = shown.as_ref();
     match line.role.as_str() {
         "user" => {
             let max = (ui.available_width() * 0.86).max(100.0);
@@ -230,7 +238,7 @@ fn chat_line(ui: &mut egui::Ui, line: &Line) {
                 });
             });
         }
-        "assistant" if shown.starts_with('→') => action_row(ui, &shown, &t),
+        "assistant" if shown.starts_with('→') => action_row(ui, shown, &t),
         "assistant" => {
             let max = (ui.available_width() * 0.96).max(100.0);
             egui::Frame::new().fill(t.field).stroke(Stroke::new(1.0, t.border)).corner_radius(10).inner_margin(10).show(ui, |ui| {
@@ -238,7 +246,7 @@ fn chat_line(ui: &mut egui::Ui, line: &Line) {
                 ui.label(RichText::new(shown));
             });
         }
-        _ => action_row(ui, &shown, &t),
+        _ => action_row(ui, shown, &t),
     }
     ui.add_space(6.0);
 }

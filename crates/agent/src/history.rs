@@ -131,20 +131,29 @@ impl HistoryStore {
         (value.get("kind").and_then(|k| k.as_str()) == Some("file")).then(|| value.get("document")?.as_str().map(PathBuf::from)).flatten()
     }
 
+    /// Whether `document` has a history file with at least one saved turn. Cheap enough to call
+    /// while a document is edited: it only stats the file, it does not read it.
+    pub fn has_history(&self, document: &Path) -> bool {
+        std::fs::metadata(self.file_for(document)).map(|m| m.len() > 0).unwrap_or(false)
+    }
+
+    /// The fingerprint stored in the file's last turn, read from the tail without loading a long
+    /// history into memory. Used to carry a conversation across Save As.
+    pub fn last_fingerprint(&self, document: &Path) -> Option<String> {
+        let path = self.file_for(document);
+        let last = last_nonempty_line(&path)?;
+        let value: serde_json::Value = serde_json::from_str(&last).ok()?;
+        value.get("fingerprint").and_then(|f| f.as_str()).map(str::to_string)
+    }
+
     /// Every saved turn, oldest first. A damaged line is skipped, not fatal.
     pub fn load(&self, document: &Path) -> Vec<HistoryRecord> {
         let Ok(text) = std::fs::read_to_string(self.file_for(document)) else {
             return Vec::new();
         };
-        text.lines()
-            .filter_map(|line| {
-                let value: serde_json::Value = serde_json::from_str(line).ok()?;
-                if value.get("kind").and_then(|k| k.as_str()) == Some("file") {
-                    return None;
-                }
-                serde_json::from_value(value).ok()
-            })
-            .collect()
+        // The header line (`{"kind":"file",...}`) lacks the record fields and is skipped by the
+        // failed parse, so each turn is decoded once instead of twice through `Value`.
+        text.lines().filter_map(|line| serde_json::from_str::<HistoryRecord>(line).ok()).collect()
     }
 
     /// The conversation as one transcript, ready to continue.
@@ -179,13 +188,10 @@ impl HistoryStore {
             if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&path) else {
+            let Some(last) = last_nonempty_line(&path) else {
                 continue;
             };
-            let Some(last) = text.lines().rev().find(|l| !l.trim().is_empty()) else {
-                continue;
-            };
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(last) else {
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&last) else {
                 continue;
             };
             if value.get("fingerprint").and_then(|f| f.as_str()) == Some(fingerprint) {
@@ -258,6 +264,43 @@ impl HistoryStore {
 /// The canonical path when the file exists, else the path as given.
 fn canonical_or_original(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The last non-empty line of a file, read backwards in chunks so a history file with long turns
+/// is not loaded whole just to check its fingerprint.
+fn last_nonempty_line(path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len == 0 {
+        return None;
+    }
+    const CHUNK: u64 = 16 * 1024;
+    let mut collected: Vec<u8> = Vec::new();
+    let mut pos = len;
+    while pos > 0 {
+        let start = pos.saturating_sub(CHUNK);
+        let take = usize::try_from(pos - start).ok()?;
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut chunk = vec![0u8; take];
+        file.read_exact(&mut chunk).ok()?;
+        chunk.extend_from_slice(&collected);
+        collected = chunk;
+        let mut end = collected.len();
+        while end > 0 && collected.get(end - 1) == Some(&b'\n') {
+            end -= 1;
+        }
+        if let Some(nl) = collected.get(..end).and_then(|bytes| bytes.iter().rposition(|b| *b == b'\n')) {
+            let line = collected.get(nl + 1..end)?;
+            return String::from_utf8(line.to_vec()).ok();
+        }
+        pos = start;
+    }
+    let mut end = collected.len();
+    while end > 0 && collected.get(end - 1) == Some(&b'\n') {
+        end -= 1;
+    }
+    String::from_utf8(collected.get(..end)?.to_vec()).ok()
 }
 
 /// The document fingerprint: FNV-1a over the sorted node ids (R11). Ids survive edits; adding or
@@ -455,6 +498,31 @@ mod tests {
         assert!(!text.contains("AAAA"), "the image data must not reach the history file");
         let loaded = store.load(&doc);
         assert!(loaded[0].messages[0].images.is_empty());
+    }
+
+    #[test]
+    fn has_history_is_false_until_a_turn_is_saved() {
+        let temp = Temp::new("has-history");
+        let store = HistoryStore::new(temp.path());
+        let doc = temp.path().join("a.figcraft");
+        assert!(!store.has_history(&doc));
+        store.append(&doc, &record("one", "first")).expect("append");
+        assert!(store.has_history(&doc));
+    }
+
+    #[test]
+    fn last_fingerprint_survives_long_records_and_trailing_blank_lines() {
+        let temp = Temp::new("last-fingerprint");
+        let store = HistoryStore::new(temp.path());
+        let doc = temp.path().join("a.figcraft");
+        store.append(&doc, &record("one", &"x".repeat(40_000)).with_fingerprint(Some("old".into()))).expect("append");
+        store.append(&doc, &record("two", &"y".repeat(40_000)).with_fingerprint(Some("new".into()))).expect("append");
+        let file = store.file_for(&doc);
+        let mut text = std::fs::read_to_string(&file).expect("read");
+        text.push_str("\n\n");
+        std::fs::write(&file, text).expect("write");
+        assert_eq!(store.last_fingerprint(&doc).as_deref(), Some("new"));
+        assert_eq!(store.load(&doc).len(), 2);
     }
 
     #[test]

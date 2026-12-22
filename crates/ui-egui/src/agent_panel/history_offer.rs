@@ -37,7 +37,7 @@ pub(crate) fn find_history_offer(store: &HistoryStore, current: &Path, fingerpri
     if dismissed.is_some_and(|(path, fp)| path == current && fp == fingerprint) {
         return None;
     }
-    if !store.load(current).is_empty() {
+    if store.has_history(current) {
         return None;
     }
     let (old, file) = store.find_by_fingerprint(fingerprint)?;
@@ -49,27 +49,30 @@ pub(crate) fn find_history_offer(store: &HistoryStore, current: &Path, fingerpri
 }
 
 /// Looks for an offered conversation when the panel opens or the document changes. The lookup
-/// runs once per path and fingerprint, so a dismissal (or an empty result) is not recomputed
-/// every frame.
+/// runs once per path: it used to run on every document revision, which meant reading the whole
+/// history folder (and hashing every node) after every agent edit while the run was streaming.
 pub(super) fn refresh_history_offer(app: &mut FigApp) {
-    let Some((path, revision)) = current_document(app) else {
+    let Some((path, _revision)) = current_document(app) else {
         app.agent.history_offer = None;
         app.agent.history_checked = None;
         return;
     };
-    if app.agent.history_checked.as_ref().is_some_and(|(p, r, _)| p == &path && *r == revision) {
+    if app.agent.history_checked.as_ref() == Some(&path) {
         return;
     }
-    let Some(fingerprint) = fingerprint_now(app) else {
-        app.agent.history_offer = None;
-        return;
-    };
-    app.agent.history_checked = Some((path.clone(), revision, fingerprint.clone()));
+    app.agent.history_checked = Some(path.clone());
     app.agent.history_offer = None;
     let Some(dir) = app.services.config_dir() else {
         return;
     };
     let store = HistoryStore::new(dir.join("history"));
+    // A document with its own history has nothing to adopt; skip the fingerprint walk too.
+    if store.has_history(&path) {
+        return;
+    }
+    let Some(fingerprint) = fingerprint_now(app) else {
+        return;
+    };
     let dismissed = app.agent.history_dismissed.clone();
     let dismissed = dismissed.as_ref().map(|(path, fp)| (path.as_path(), fp.as_str()));
     app.agent.history_offer = find_history_offer(&store, &path, &fingerprint, dismissed);

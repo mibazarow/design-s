@@ -3,6 +3,8 @@
 //! English, byte-stable between requests (R4.1), and written as rules rather than prose: the
 //! model's job is to design in the open document, not to chat.
 
+use std::sync::OnceLock;
+
 use crate::PRODUCT_NAME;
 use crate::tools::{ToolGroup, default_catalog};
 
@@ -45,26 +47,28 @@ const GROUP_ORDER: &[&str] = &[
     "vector",
 ];
 
-/// Every engine command id, grouped by its prefix. This is the catalog the agent may run through
-/// `run_command`; `describe_command` gives a command's parameters.
+/// The engine command catalog, compact (R36): every group with its count, never the full id list.
+/// The model finds ids with `command_search`, reads parameters with `describe_command` and runs
+/// any id with `run_command`; a test proves no command is lost.
 pub fn command_index() -> String {
     let commands = figcraft_engine::all_commands();
-    let mut groups: std::collections::BTreeMap<&str, Vec<&str>> = std::collections::BTreeMap::new();
+    let mut groups: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     for command in commands {
         let group = command.id.split('.').next().unwrap_or("other");
-        groups.entry(group).or_default().push(command.id);
+        *groups.entry(group).or_default() += 1;
     }
-    let mut out = String::from("COMMAND INDEX (every engine command id; describe_command gives the parameters, list_commands filters)\n");
+    let mut out = String::from("COMMAND GROUPS (counts only; the catalog is compact)\n");
+    out.push_str("Find ids with command_search (by word, e.g. \"frame\" or \"text set\"), read parameters with describe_command, run any id with run_command.\n");
     let mut emitted = std::collections::BTreeSet::new();
     for group in GROUP_ORDER {
-        if let Some(ids) = groups.get(group) {
-            out.push_str(&format!("{group}: {}\n", ids.join(" ")));
+        if let Some(count) = groups.get(group) {
+            out.push_str(&format!("{group}: {count} commands\n"));
             emitted.insert(*group);
         }
     }
-    for (group, ids) in &groups {
+    for (group, count) in &groups {
         if !emitted.contains(group) {
-            out.push_str(&format!("{group}: {}\n", ids.join(" ")));
+            out.push_str(&format!("{group}: {count} commands\n"));
         }
     }
     out
@@ -84,7 +88,15 @@ pub fn tool_index() -> String {
 
 /// The base system prompt. The caller appends the stable blocks it owns (the project design
 /// system and the skill index), which are also byte-stable.
+///
+/// Built once per process: the catalog and command index do not change at run time, and every
+/// turn of a long chat would otherwise rebuild the same 15 KB string.
 pub fn system_prompt() -> String {
+    static BASE: OnceLock<String> = OnceLock::new();
+    BASE.get_or_init(build_system_prompt).clone()
+}
+
+fn build_system_prompt() -> String {
     format!(
         r#"You are the designer inside {PRODUCT_NAME}, a desktop design application.
 
@@ -98,7 +110,7 @@ HOW YOU WORK
 - In a continued conversation the transcript already holds the structure you read and the edits you made. Do not repeat the full design_context/inspect_document pass unless the file changed or a layer is missing; re-read only the node you are about to change.
 - Find layers with inspect_document {{find: {{...}}}}: by name, text, type or component. The Assets panel is component.list, style.list, variable.list, library.list and file.fontReport through describe_command and run_command. The layer search is node.find.
 - When unsure about structure, colours or layer names, read the document instead of inventing them.
-- Reach the document only through the tools and the command catalog. Use run_command for anything the core tools do not cover, and describe_command when an id or its parameters are unsure.
+- Reach the document only through the tools and the command catalog. Use command_search to find an id by word, describe_command for its parameters and run_command to run anything the core tools do not cover.
 - Inside the document you may create, edit and delete freely: Undo covers it. Never ask for confirmation for an edit inside the document.
 - Before an edit that depends on a node, re-read that node. A node that vanished is a not_found: re-read the structure instead of guessing.
 - Several related edits belong in one batch step.
@@ -189,11 +201,21 @@ mod tests {
     }
 
     #[test]
-    fn the_prompt_lists_every_tool_group_and_command() {
+    fn the_prompt_lists_every_tool_group_and_command_group() {
         let p = system_prompt();
-        for needle in ["TOOL GROUPS", "files: file_read", "COMMAND INDEX", "component.createSet", "board.table", "text.set", "layout"] {
+        for needle in ["TOOL GROUPS", "files: file_read", "COMMAND GROUPS", "command_search", "describe_command", "run_command"] {
             assert!(p.contains(needle), "the prompt should mention {needle}");
         }
+        // Every engine command group is named with its count, and none of the ids is pasted in.
+        let mut groups: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for command in figcraft_engine::all_commands() {
+            *groups.entry(command.id.split('.').next().unwrap_or("other")).or_default() += 1;
+        }
+        for (group, count) in &groups {
+            assert!(p.contains(&format!("{group}: {count} commands")), "the prompt should name the group {group} with {count} commands");
+        }
+        assert!(!p.contains("component.createSet"), "the compact catalog must not carry every command id");
+        assert!(!p.contains("board.table"), "the compact catalog must not carry every command id");
         assert!(p.len() < 20_000, "the prompt is {} chars", p.len());
         assert_eq!(p, system_prompt(), "byte-stable");
     }

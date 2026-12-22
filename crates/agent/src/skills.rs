@@ -5,6 +5,7 @@
 //! two bodies are loaded at once, and bodies are the first thing dropped under context pressure.
 
 use std::collections::VecDeque;
+use std::sync::OnceLock;
 
 use serde::Deserialize;
 
@@ -48,9 +49,11 @@ impl Default for SkillLibrary {
 }
 
 impl SkillLibrary {
-    /// The shipped library.
+    /// The shipped library. Parsed once per process; constructing a library per run only clones
+    /// the small entry list.
     pub fn embedded() -> Self {
-        let entries = toml::from_str::<IndexFile>(generated::INDEX_TOML).map(|file| file.skill).unwrap_or_default();
+        static ENTRIES: OnceLock<Vec<SkillEntry>> = OnceLock::new();
+        let entries = ENTRIES.get_or_init(|| toml::from_str::<IndexFile>(generated::INDEX_TOML).map(|file| file.skill).unwrap_or_default()).clone();
         Self { entries }
     }
 

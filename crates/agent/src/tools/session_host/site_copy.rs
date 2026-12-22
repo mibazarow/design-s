@@ -9,14 +9,29 @@ use crate::tools::ToolEnvelope;
 use super::{SessionHost, missing};
 
 impl SessionHost {
+    /// Capture and apply in one call (CLI, tests and other direct callers).
     pub(super) fn site_copy(&mut self, args: &Value) -> ToolEnvelope {
+        let capture = match self.site_copy_capture(args) {
+            envelope if envelope.ok => envelope,
+            envelope => return envelope,
+        };
+        self.site_copy_apply(&json!({"captured": capture.data}))
+    }
+
+    /// The Chrome/network half: renders the page into capture JSON without touching the document.
+    /// The app runs it on the agent worker thread so the window keeps drawing (R36).
+    pub(super) fn site_copy_capture(&mut self, args: &Value) -> ToolEnvelope {
         let Some(url) = args.get("url").and_then(Value::as_str).filter(|url| !url.trim().is_empty()) else {
             return missing("url");
         };
         let width = args.get("width").and_then(Value::as_u64).map_or(1440, |n| n.clamp(320, 2560) as u32);
         let wait_ms = args.get("wait_ms").and_then(Value::as_u64).map_or(0, |n| n.min(15_000));
-        let captured = match capture::capture(url, width, wait_ms, &self.services.net) {
-            Ok(captured) => captured,
+        match capture::capture(url, width, wait_ms, &self.services.net) {
+            Ok(captured) => ToolEnvelope::ok(json!({
+                "value": captured.value,
+                "skipped": captured.skipped,
+                "rasterized_text": captured.rasterized_text,
+            })),
             Err(error) => {
                 let code = match &error {
                     crate::browser::BrowserError::NoChrome => "browser_unavailable",
@@ -24,18 +39,29 @@ impl SessionHost {
                     crate::browser::BrowserError::Timeout(_) => "browser_timeout",
                     crate::browser::BrowserError::Failed(_) => "capture_failed",
                 };
-                return ToolEnvelope::err(code, error.to_string()).with_hint(match code {
+                ToolEnvelope::err(code, error.to_string()).with_hint(match code {
                     "browser_unavailable" => "install Google Chrome or Chromium; the copy needs a real render",
                     "invalid_url" => "a copy needs an http:// or https:// URL on a public host",
                     "browser_timeout" => "the page did not settle; retry with a larger wait or copy a simpler page",
                     _ => "the site may block headless Chrome; say so instead of claiming a copy",
-                });
+                })
             }
+        }
+    }
+
+    /// The document half: turns a finished capture into one batch step. This is the only part
+    /// that runs against the live session on the UI thread.
+    pub(super) fn site_copy_apply(&mut self, args: &Value) -> ToolEnvelope {
+        let Some(capture) = args.get("captured").filter(|capture| capture.is_object()) else {
+            return ToolEnvelope::err("invalid_params", "`captured` must be the result of site_copy_capture");
         };
-        let title = captured.value["title"].as_str().unwrap_or("Site copy").trim().to_string();
-        let page_width = captured.value["width"].as_f64().unwrap_or(width as f64).max(1.0);
-        let page_height = captured.value["height"].as_f64().unwrap_or(900.0).max(1.0);
-        let background = captured.value["background"].as_str().unwrap_or("transparent");
+        let value = capture.get("value").unwrap_or(&Value::Null);
+        let skipped = capture.get("skipped").and_then(Value::as_u64).unwrap_or(0);
+        let rasterized_text = capture.get("rasterized_text").and_then(Value::as_u64).unwrap_or(0);
+        let title = value["title"].as_str().unwrap_or("Site copy").trim().to_string();
+        let page_width = value["width"].as_f64().unwrap_or(1440.0).max(1.0);
+        let page_height = value["height"].as_f64().unwrap_or(900.0).max(1.0);
+        let background = value["background"].as_str().unwrap_or("transparent");
         let mut commands = Vec::new();
         commands.push(json!({
             "command": "node.create",
@@ -51,7 +77,7 @@ impl SessionHost {
         }));
         let mut placed = 0usize;
         let mut images = 0usize;
-        if let Some(nodes) = captured.value["nodes"].as_array() {
+        if let Some(nodes) = value["nodes"].as_array() {
             for node in nodes {
                 if let Some(step) = batch_step(node) {
                     if step["command"] == "image.place" {
@@ -69,14 +95,14 @@ impl SessionHost {
         }
         ToolEnvelope::ok(json!({
             "title": title,
-            "url": captured.value["url"],
+            "url": value["url"],
             "width": page_width,
             "height": page_height,
             "nodes": placed,
             "images": images,
-            "skipped": captured.skipped,
-            "rasterized_text": captured.rasterized_text,
-            "truncated": captured.value["truncated"].as_bool().unwrap_or(false),
+            "skipped": skipped,
+            "rasterized_text": rasterized_text,
+            "truncated": value["truncated"].as_bool().unwrap_or(false),
         }))
         .with_hint("the copy is one undo step; take a screenshot and compare it with the page before calling it done")
     }

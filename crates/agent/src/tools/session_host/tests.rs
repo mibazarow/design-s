@@ -512,3 +512,19 @@ fn an_unknown_skill_is_an_error_with_a_search_hint() {
     assert!(!envelope.ok);
     assert!(envelope.to_text().contains("skill_search"));
 }
+
+#[test]
+fn command_search_finds_every_engine_command_and_describe_covers_it() {
+    let mut host = SessionHost::new(Session::empty());
+    let commands = figcraft_engine::all_commands();
+    assert!(!commands.is_empty());
+    for spec in commands {
+        let found = host.call("command_search", &json!({"query": spec.id, "limit": 100}));
+        assert!(found.ok, "{}", found.to_text());
+        let ids: Vec<&str> = found.data["commands"].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str()).collect();
+        assert!(ids.contains(&spec.id), "{} was not found by command_search: {ids:?}", spec.id);
+        let described = host.call("describe_command", &json!({"id": spec.id}));
+        assert!(described.ok, "{}", described.to_text());
+        assert_eq!(described.data["id"], spec.id);
+    }
+}
